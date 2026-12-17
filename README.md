@@ -13,6 +13,14 @@
 | --- | --- | --- |
 | ![2D](docs/preview-2d.jpg) | ![2.5D](docs/preview-25d.jpg) | ![3D](docs/preview-3d.jpg) |
 
+## 软件界面预览
+
+![软件界面](docs/screens.jpg)
+
+| 爱车 · 3D 方格展台 | 全部车控 | 服务 | 我的 |
+| --- | --- | --- | --- |
+| ![爱车](docs/screens/home.jpg) | ![车控](docs/screens/control.jpg) | ![服务](docs/screens/service.jpg) | ![我的](docs/screens/mine.jpg) |
+
 ## 功能
 
 - 车辆状态：车门、车锁、车窗、天窗、后备箱、胎压、油量、续航、位置等
