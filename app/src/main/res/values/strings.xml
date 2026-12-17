@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">红旗LINK</string>
+    <string name="tab_car">爱车</string>
+    <string name="tab_service">服务</string>
+    <string name="tab_mine">我的</string>
+    <string name="acc_desc">用于在本应用点击车控按钮后，自动在官方「红旗智联」中按下对应按钮。只读取红旗智联界面，不采集任何个人信息。</string>
+</resources>
+
