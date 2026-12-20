@@ -87,32 +87,26 @@ import kotlin.math.sin
    ============================================================ */
 
 /* ---------- 主题色（跟随主题商店当前主题） ---------- */
-private val Classic: Boolean @Composable get() = HqThemeState.current.id.startsWith("v162")
 internal val Bg0: Color @Composable get() = if (HqThemeState.current.dark) Color(0xFF0F1014) else Color(0xFFF2F4F8)
 internal val Bg1: Color @Composable get() = if (HqThemeState.current.dark) Color(0xFF17181E) else Color(0xFFE8ECF2)
 internal val Card: Color @Composable get() = when {
-    Classic -> Color(0xFFFFFFFF)
     HqThemeState.current.dark -> Color(0xD91D1F27)
     else -> Color(0xE6FFFFFF)
 }
 internal val CardLine: Color @Composable get() = when {
-    Classic -> Color(0x0F000000)
     HqThemeState.current.dark -> Color(0x33FFFFFF)
     else -> Color(0x14000000)
 }
 internal val Chip: Color @Composable get() = when {
-    Classic -> Color(0xFFF4F5F7)
     HqThemeState.current.dark -> Color(0xFF22242C)
     else -> Color(0xFFF2F4F7)
 }
 internal val Track: Color @Composable get() = if (HqThemeState.current.dark) Color(0xFF26282F) else Color(0xFFDDE2EA)
 internal val PillOn: Color @Composable get() = when {
-    Classic -> Color(0xFFFFECEC)
     HqThemeState.current.dark -> Color(0xFFF2F3F5)
     else -> Color(0xFF17191C)
 }
 internal val PillOnInk: Color @Composable get() = when {
-    Classic -> Color(0xFFE5484D)
     HqThemeState.current.dark -> Color(0xFF17181E)
     else -> Color(0xFFFFFFFF)
 }
@@ -135,30 +129,17 @@ class ComposeMainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         try {
-            HQBridge.current?.onResume()
-        } catch (ignored: Exception) {
-        }
-        try {
             HqUpdate.onResume(applicationContext)
         } catch (ignored: Exception) {
         }
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        try {
-            HQBridge.current?.onActivityResult(requestCode, resultCode, data)
-        } catch (ignored: Exception) {
-        }
+    override fun onPause() {
+        HqUpdate.onPause()
+        super.onPause()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        try {
-            HQBridge.current?.onRequestPermissionsResult(requestCode, grantResults)
-        } catch (ignored: Exception) {
-        }
-    }
+
 }
 
 @Composable
@@ -181,14 +162,14 @@ private val themeImageHttp by lazy {
         .build()
 }
 
-/** 主题图片：经典 v162 走包内本地 assets；其余主题走云端下载 + 本地缓存 */
+/** 默认主题使用包内图片，在线主题使用可恢复缓存。 */
 @Composable
 fun rememberThemeImage(kind: String, id: String): ImageBitmap? {
     val ctx = LocalContext.current
-    if (!isThemeAssetId(id) || (kind != "bg" && kind != "thumb")) return null
-    if (id.startsWith("v162")) return rememberAsset("themes/$kind/$id.jpg")
+    if (!isNativeThemeId(id) || (kind != "bg" && kind != "thumb")) return null
+    if (id == DEFAULT_THEME_ID) return rememberAsset("themes/$kind/$id.jpg")
     var bmp by remember(kind, id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(kind, id) {
+    LaunchedEffect(kind, id, HqThemeStore.imageRefresh) {
         val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
@@ -233,14 +214,6 @@ fun rememberThemeImage(kind: String, id: String): ImageBitmap? {
 @Composable
 fun ObsidianBg() {
     val th = HqThemeState.current
-    if (Classic) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawRect(Brush.verticalGradient(listOf(Color(0xFFF7F8FB), Color(0xFFF1F4F9), Color(0xFFEDF1F8))))
-            drawCircle(Brush.radialGradient(listOf(Color(0x80FFD7D9), Color(0x00FFD7D9)), center = Offset(size.width * 1.0f, size.height * 0.06f), radius = size.width * 1.0f), radius = size.width * 1.0f, center = Offset(size.width * 1.0f, size.height * 0.06f))
-            drawCircle(Brush.radialGradient(listOf(Color(0x66CFE2FF), Color(0x00CFE2FF)), center = Offset(size.width * 0.0f, size.height * 0.92f), radius = size.width * 1.0f), radius = size.width * 1.0f, center = Offset(size.width * 0.0f, size.height * 0.92f))
-        }
-        return
-    }
     val wall = rememberThemeImage("bg", th.id)
     Box(Modifier.fillMaxSize()) {
         if (wall != null) {
@@ -252,7 +225,6 @@ fun ObsidianBg() {
         Box(
             Modifier.fillMaxSize().background(
                 when {
-                    Classic -> Color(0x66FFFFFF)
                     st == "magazine" -> if (th.dark) Color(0xE00C0C0E) else Color(0xE6F5F1E8)
                     st == "swiss" -> Color(0xF2FAFAF8)
                     st == "neon" -> Color(0xCC05060A)
@@ -265,7 +237,7 @@ fun ObsidianBg() {
         Box(
             Modifier.fillMaxWidth().height(260.dp).background(
                 Brush.verticalGradient(
-                    listOf(if (th.dark && !Classic) Color(0xB3000000) else Color(0xA6FFFFFF), Color.Transparent)
+                    listOf(if (th.dark) Color(0xB3000000) else Color(0xA6FFFFFF), Color.Transparent)
                 )
             )
         )
@@ -275,10 +247,9 @@ fun ObsidianBg() {
 @Composable
 fun CardPanel(modifier: Modifier = Modifier, radius: Dp = 22.dp, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(radius)
-    val classic = Classic
     Column(
         modifier
-            .then(if (classic) Modifier.shadow(14.dp, shape, clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99)) else Modifier)
+
             .clip(shape).background(Card).border(1.dp, CardLine, shape),
         content = content
     )
@@ -335,98 +306,6 @@ private val radialSets: List<List<Pair<String, ImageVector>>> = listOf(
 
 private val quickLabels = listOf("寻车", "闪灯", "后备箱", "空调", "车窗")
 
-/* ================= 经典 v162 · 直接加载 0.0.0.162 原版 WebView 资源 ================= */
-@Composable
-fun ClassicWeb(onThemes: () -> Unit = {}) {
-    val ctx = LocalContext.current
-    val wv = remember {
-        android.webkit.WebView(ctx).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = true
-            settings.allowContentAccess = true
-            settings.textZoom = 100
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = false
-            settings.setSupportZoom(false)
-            settings.builtInZoomControls = false
-            settings.mediaPlaybackRequiresUserGesture = false
-            overScrollMode = android.view.View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = false
-            setBackgroundColor(android.graphics.Color.rgb(237, 241, 248))
-            webChromeClient = object : android.webkit.WebChromeClient() {
-                override fun onShowFileChooser(view: android.webkit.WebView?, filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?, fileChooserParams: FileChooserParams?): Boolean {
-                    return HQBridge.current?.onShowFileChooser(filePathCallback, fileChooserParams) ?: false
-                }
-            }
-            webViewClient = object : android.webkit.WebViewClient() {
-                override fun shouldInterceptRequest(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): android.webkit.WebResourceResponse? {
-                    val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
-                    try {
-                        fun res(path: String, mime: String): android.webkit.WebResourceResponse? {
-                            val ins = ctx.assets.open("classic/www/$path")
-                            val r = android.webkit.WebResourceResponse(mime, null, ins)
-                            val h = HashMap<String, String>()
-                            h["Access-Control-Allow-Origin"] = "*"
-                            h["Cache-Control"] = "no-cache"
-                            r.responseHeaders = h
-                            return r
-                        }
-                        if (url.startsWith("https://hqlink.local/pano/")) return res("car360/" + url.substringAfter("https://hqlink.local/pano/"), "image/jpeg")
-                        if (url.startsWith("https://hqlink.local/paint/")) return res("paint/" + url.substringAfter("https://hqlink.local/paint/"), "image/jpeg")
-                        if (url.startsWith("https://hqlink.local/glb/")) return res(url.substringAfter("https://hqlink.local/glb/"), "model/gltf-binary")
-                    } catch (e: Exception) {
-                    }
-                    return super.shouldInterceptRequest(view, request)
-                }
-                override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                    view?.evaluateJavascript(
-                        "(function(){try{var lg=document.getElementById('login');if(!lg||lg.classList.contains('hidden'))return;var b=document.getElementById('lnk-guest');if(b){b.click();}else{setTimeout(function(){var lg2=document.getElementById('login');if(!lg2||lg2.classList.contains('hidden'))return;var b2=document.getElementById('lnk-guest');if(b2)b2.click();},600);}}catch(e){}})()",
-                        null
-                    )
-                }
-            }
-        }
-    }
-    val act = ctx as? android.app.Activity ?: ((ctx as? android.content.ContextWrapper)?.baseContext as? android.app.Activity)
-    // v162 原版 JS 桥（HQ）：登录/发验证码/控车/停车照片/反馈/更新/扫码等 48 个接口全套
-    val bridge = remember(act) { if (act != null) HQBridge(act, wv) else null }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        if (wv.url == null) {
-            if (bridge != null) wv.addJavascriptInterface(bridge, "HQ")
-            wv.loadUrl("file:///android_asset/classic/www/index.html")
-        }
-    }
-    // 返回键：先交给老版前端处理（关弹层 / 返回上一页），未处理再退出
-    BackHandler {
-        wv.evaluateJavascript("(window.__onBack && window.__onBack()) ? '1' : '0'") { v ->
-            if (v != "\"1\"") {
-                val a = ctx as? android.app.Activity ?: (ctx as? android.content.ContextWrapper)?.baseContext as? android.app.Activity
-                a?.finish()
-            }
-        }
-    }
-    Box(Modifier.fillMaxSize().background(Color(0xFFEDF1F8))) {
-        androidx.compose.ui.viewinterop.AndroidView(
-            factory = { wv },
-            modifier = Modifier.fillMaxSize(),
-            onReset = null,
-            onRelease = { view ->
-                view.stopLoading()
-                view.destroy()
-            },
-        )
-        // 换主题入口（悬浮小钮）
-        Box(
-            Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
-                .size(30.dp).clip(CircleShape).background(Color(0x99FFFFFF))
-                .border(1.dp, Color(0x22000000), CircleShape)
-                .thTap { onThemes() },
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Default.Palette, "主题", tint = Color(0xFFE5484D), modifier = Modifier.size(16.dp)) }
-    }
-}
-
 /* ================= 路由 ================= */
 @Composable
 fun HqApp() {
@@ -435,23 +314,10 @@ fun HqApp() {
     var radial by remember { mutableStateOf<RadialState?>(null) }
     val appCtx = LocalContext.current
     LaunchedEffect(Unit) { HqThemeStore.load(appCtx) }
-    LaunchedEffect(hqOpenThemeStore) {
-        if (hqOpenThemeStore) {
-            hqOpenThemeStore = false
-            sub = "themes"
-        }
-    }
-    // 真实账号态：启动/切页/切主题/主题库回调后都从 hq 预读取最新登录态（与经典界面共用），并按账号拉取真实车况/位置/驾驶数据
+    // 真实账号态：启动/切页/切主题/主题库回调后都从 hq 预读取最新登录态，并按账号拉取真实车况/位置/驾驶数据
     LaunchedEffect(tab, sub, HqThemeState.current.id, HqAccount.loggedIn) {
         HqAccount.refresh(appCtx)
         HqCar.sync(appCtx)
-    }
-    if (Classic && sub == null) {
-        Box(Modifier.fillMaxSize()) {
-            ClassicWeb { sub = "themes" }
-        }
-        BackHandler(enabled = sub != null) { sub = null }
-        return
     }
     Box(Modifier.fillMaxSize().background(Bg0)) {
         ObsidianBg()
@@ -499,54 +365,6 @@ fun HqApp() {
     BackHandler(enabled = sub != null) { sub = null }
 }
 
-/* ================= 经典 v162 头部（问候 + 位置 + 红色胶囊） ================= */
-@Composable
-fun ClassicHeader(onThemes: () -> Unit) {
-    val now = rememberNow()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f)) {
-                Text(hqGreeting(now), color = Ink2, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(2.dp))
-                Text(if (HqAccount.loggedIn) HqAccount.nickName.ifEmpty { HqAccount.phone.ifEmpty { "红旗车主" } } else "游客体验", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp)
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.LocationOn, null, tint = Color(0xFFE5484D), modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(HqCar.locLine, color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Text("  ›", color = Ink3, fontSize = 13.sp)
-                }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                ClassicPill(Icons.Default.Phone, "急救呼叫")
-                Spacer(Modifier.height(8.dp))
-                ClassicPill(Icons.Default.PhotoCamera, "停车拍照")
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape).background(Color.White).border(1.dp, CardLine, CircleShape).thTap { onThemes() },
-                        contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Palette, "主题", tint = Color(0xFFE5484D), modifier = Modifier.size(17.dp)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ClassicPill(icon: ImageVector, text: String) {
-    Row(
-        Modifier.clip(RoundedCornerShape(50)).background(Color.White)
-            .border(1.dp, Color(0x33E5484D), RoundedCornerShape(50))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, text, tint = Color(0xFFE5484D), modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(text, color = Color(0xFFE5484D), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
 /* ================= ① 指标轮播 ================= */
 private data class Metric(val label: String, val value: String, val unit: String, val hint: String)
 
@@ -559,10 +377,6 @@ private fun buildMetrics(): List<Metric> = listOf(
 
 @Composable
 fun MetricCarousel(onThemes: () -> Unit = {}) {
-    if (Classic) {
-        ClassicHeader(onThemes)
-        return
-    }
     val metrics = buildMetrics()
     var idx by remember { mutableStateOf(0) }
     val safeIdx = idx.coerceIn(0, metrics.lastIndex)
@@ -815,15 +629,14 @@ fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val x = remember { Animatable(0f) }
-    val classic = Classic
-    val knobBrush = if (classic) Brush.linearGradient(listOf(Color(0xFF6FB1FF), Color(0xFF2F7BFF))) else Brush.linearGradient(listOf(Color(0xFFE02844), Red))
-    val arrowColor = if (classic) Color(0xFF2F7BFF) else Gold
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = if (classic) 20.dp else 24.dp)) {
+    val knobBrush = Brush.linearGradient(listOf(Color(0xFFE02844), Red))
+    val arrowColor = Gold
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         val knob = 46.dp
         val maxPx = with(density) { (maxWidth - knob - 16.dp).toPx() }
         Box(
             Modifier.fillMaxWidth().height(62.dp)
-                .then(if (classic) Modifier.shadow(14.dp, RoundedCornerShape(31.dp), clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99)) else Modifier)
+
                 .clip(RoundedCornerShape(31.dp))
                 .background(Card)
                 .border(1.dp, CardLine, RoundedCornerShape(31.dp))
@@ -873,8 +686,7 @@ fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
 fun QuickRow(onRadial: (Int, Offset) -> Unit, onMore: () -> Unit) {
     val icons = listOf(Icons.Default.NotificationsActive, Icons.Default.FlashOn, Icons.Default.Luggage, Icons.Default.AcUnit, Icons.Default.Tune)
     var active by remember { mutableStateOf(-1) }
-    val classic = Classic
-    Row(Modifier.fillMaxWidth().padding(horizontal = if (classic) 20.dp else 24.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         quickLabels.forEachIndexed { i, label ->
             var center by remember { mutableStateOf(Offset.Zero) }
             Column(
@@ -890,12 +702,12 @@ fun QuickRow(onRadial: (Int, Offset) -> Unit, onMore: () -> Unit) {
             ) {
                 Box(
                     Modifier.size(56.dp)
-                        .then(if (classic) Modifier.shadow(10.dp, CircleShape, clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99)) else Modifier)
+
                         .clip(CircleShape)
-                        .then(if (active == i) Modifier.background(PillOn) else Modifier.background(if (classic) Color.White else Chip))
+                        .then(if (active == i) Modifier.background(PillOn) else Modifier.background(Chip))
                         .border(1.dp, if (active == i) Color.Transparent else CardLine, CircleShape),
                     contentAlignment = Alignment.Center
-                ) { Icon(icons[i], label, tint = if (active == i) PillOnInk else if (classic) Ink2 else Ink, modifier = Modifier.size(22.dp)) }
+                ) { Icon(icons[i], label, tint = if (active == i) PillOnInk else Ink, modifier = Modifier.size(22.dp)) }
                 Spacer(Modifier.height(8.dp))
                 Text(label, color = if (active == i) Gold else Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp)
             }
@@ -906,11 +718,11 @@ fun QuickRow(onRadial: (Int, Offset) -> Unit, onMore: () -> Unit) {
         ) {
             Box(
                 Modifier.size(56.dp)
-                    .then(if (classic) Modifier.shadow(10.dp, CircleShape, clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99)) else Modifier)
-                    .clip(CircleShape).background(if (classic) Color.White else Chip).border(1.dp, CardLine, CircleShape),
+
+                    .clip(CircleShape).background(Chip).border(1.dp, CardLine, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.MoreHoriz, "全部", tint = if (classic) Ink2 else Gold, modifier = Modifier.size(22.dp))
+                Icon(Icons.Default.MoreHoriz, "全部", tint = Gold, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.height(8.dp))
             Text("全部", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp)
@@ -1016,148 +828,9 @@ fun SectionHead(title: String, action: String = "", onAction: () -> Unit = {}) {
     }
 }
 
-/* ================= 经典 v162 首页（完整复刻老版排布） ================= */
-@Composable
-fun ClassicCircleBtn(icon: ImageVector, label: String, onClick: () -> Unit = {}) {
-    Column(Modifier.thTap { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(54.dp).shadow(8.dp, CircleShape, clip = false, ambientColor = Color(0x1F6B7A99), spotColor = Color(0x1F6B7A99))
-                .clip(CircleShape).background(Color.White).border(1.dp, Color(0x0F000000), CircleShape),
-            contentAlignment = Alignment.Center
-        ) { Icon(icon, label, tint = Color(0xFF3A4150), modifier = Modifier.size(23.dp)) }
-        Spacer(Modifier.height(8.dp))
-        Text(label, color = Color(0xFF3A4150), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
-@Composable
-fun ClassicHome(onOpen: (String) -> Unit) {
-    val door = rememberAsset("native/door.jpg")
-    val names = listOf("左前门", "右前门", "左后门", "右后门", "后备箱")
-    var on by remember { mutableStateOf(setOf<String>()) }
-    var locked by remember { mutableStateOf(true) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Spacer(Modifier.height(10.dp))
-        ClassicHeader { onOpen("themes") }
-        Spacer(Modifier.height(10.dp))
-        // 大卡：体验·H5 + 车图 + 5 门
-        CardPanel(Modifier.fillMaxWidth().padding(horizontal = 20.dp), radius = 28.dp) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(HqCar.carName, color = Color(0xFF15171A), fontSize = 23.sp, fontWeight = FontWeight.Black)
-                        Spacer(Modifier.height(2.dp))
-                        Text("2.5D 车门状态", color = Color(0xFF8A9099), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(if (on.isEmpty()) Color(0xFFFFF0DC) else Color(0xFFE3F4E8))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(6.dp).background(if (on.isEmpty()) Color(0xFFFF9F0A) else Color(0xFF34C759), CircleShape))
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (on.isEmpty()) "全部关闭" else "${on.size} 处开启", color = if (on.isEmpty()) Color(0xFFE08A00) else Color(0xFF248A3D), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(310.dp).clip(RoundedCornerShape(20.dp))
-                        .background(Color.White)
-                        .border(1.dp, Color(0x0F000000), RoundedCornerShape(20.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (door != null) Image(bitmap = door, contentDescription = null, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                    Row(
-                        Modifier.align(Alignment.BottomStart).padding(10.dp)
-                            .clip(RoundedCornerShape(50)).background(Color(0xCCFFFFFF))
-                            .border(1.dp, Color(0x14000000), RoundedCornerShape(50))
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(HqCar.dataTimeLine, color = Color(0xFF6E7681), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    names.forEach { n ->
-                        val lit = on.contains(n)
-                        Column(Modifier.thTap { on = if (lit) on - n else on + n }, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                Modifier.size(46.dp).shadow(6.dp, CircleShape, clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99))
-                                    .clip(CircleShape)
-                                    .background(if (lit) Color(0xFFE5484D) else Color.White)
-                                    .border(1.dp, Color(0x0F000000), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) { Icon(if (n == "后备箱") Icons.Default.Luggage else Icons.Default.MeetingRoom, n, tint = if (lit) Color.White else Color(0xFF3A4150), modifier = Modifier.size(21.dp)) }
-                            Spacer(Modifier.height(7.dp))
-                            Text(n, color = if (lit) Color(0xFFE5484D) else Color(0xFF3A4150), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        LockSlider(locked) { locked = !locked }
-        Spacer(Modifier.height(12.dp))
-        // 快捷控车卡：6 钮
-        CardPanel(Modifier.fillMaxWidth().padding(horizontal = 20.dp), radius = 28.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 16.dp)) {
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.NotificationsActive, "寻车") { onOpen("allctrl") }
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.FlashOn, "闪灯") { onOpen("allctrl") }
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.Luggage, "后备箱") { onOpen("allctrl") }
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.AcUnit, "空调") { onOpen("allctrl") }
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.Tune, "车窗") { onOpen("allctrl") }
-                ClassicCircleBtn2(Modifier.weight(1f), Icons.Default.Settings, "全部控制") { onOpen("allctrl") }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("驾驶数据", color = Color(0xFF15171A), fontSize = 22.sp, fontWeight = FontWeight.Black)
-            Spacer(Modifier.weight(1f))
-            Text("历史记录 ›", color = Color(0xFFE5484D), fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.thTap { onOpen("drive") })
-        }
-        Spacer(Modifier.height(10.dp))
-        CardPanel(Modifier.fillMaxWidth().padding(horizontal = 20.dp), radius = 24.dp) {
-            Row(Modifier.fillMaxWidth().thTap { onOpen("drive") }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFE5484D)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.DirectionsCar, null, tint = Color.White, modifier = Modifier.size(24.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("累计里程", color = Color(0xFF8A9099), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Text(HqCar.mileageKm, color = Color(0xFF15171A), fontSize = 18.sp, fontWeight = FontWeight.Black)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("陪伴天数", color = Color(0xFF8A9099), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Text(HqCar.daysText + " 天", color = Color(0xFF15171A), fontSize = 18.sp, fontWeight = FontWeight.Black)
-                }
-                Text("›", color = Color(0xFFB0B5BD), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Spacer(Modifier.height(140.dp))
-    }
-}
-
-@Composable
-fun ClassicCircleBtn2(mod: Modifier, icon: ImageVector, label: String, onClick: () -> Unit = {}) {
-    Column(mod.thTap { onClick() }, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            Modifier.size(50.dp).shadow(6.dp, CircleShape, clip = false, ambientColor = Color(0x1A6B7A99), spotColor = Color(0x1A6B7A99))
-                .clip(CircleShape).background(Color.White).border(1.dp, Color(0x0F000000), CircleShape),
-            contentAlignment = Alignment.Center
-        ) { Icon(icon, label, tint = Color(0xFF3A4150), modifier = Modifier.size(21.dp)) }
-        Spacer(Modifier.height(7.dp))
-        Text(label, color = Color(0xFF3A4150), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-    }
-}
-
 /* ================= 一级：爱车 ================= */
 @Composable
 fun CarPage(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
-    if (Classic) {
-        ClassicHome(onOpen)
-        return
-    }
     // 换主题时：旧主题首页淡出，新主题略微放大淡入（46 套独立主题 + 模板风格全部走这层过渡）
     val themeId = HqThemeState.current.id
     AnimatedContent(
@@ -1737,6 +1410,7 @@ fun AboutBody() {
                     HqUpdate.ST_LATEST -> "已是最新"
                     HqUpdate.ST_AVAILABLE -> "发现 v${HqUpdate.newVersion ?: ""}"
                     HqUpdate.ST_DOWNLOADING -> "下载中 ${(HqUpdate.progress * 100).toInt()}%"
+                    HqUpdate.ST_VALIDATING -> "校验安装包"
                     HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> "待安装"
                     HqUpdate.ST_ERROR -> "失败 · 点击重试"
                     else -> "点击检查"
@@ -1797,6 +1471,9 @@ fun AboutBody() {
                 }
             }
         }
+        HqUpdate.ST_VALIDATING -> {
+            Text("正在校验安装包…", color = Ink2, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
+        }
         HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> {
             CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                 Column(Modifier.padding(18.dp)) {
@@ -1813,7 +1490,10 @@ fun AboutBody() {
                 }
             }
             Spacer(Modifier.height(12.dp))
-            GoldBtn(if (stage == HqUpdate.ST_NEED_PERM) "去授权并继续安装" else "立即安装") { HqUpdate.install(ctx) }
+            if (stage != HqUpdate.ST_INSTALLING) {
+                GoldBtn(if (stage == HqUpdate.ST_NEED_PERM) "去授权并继续安装" else "立即安装") { HqUpdate.install(ctx) }
+            }
+            GhostBtn("取消本次安装") { HqUpdate.cancelInstall() }
         }
         HqUpdate.ST_ERROR -> {
             CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -1823,7 +1503,7 @@ fun AboutBody() {
             }
             Spacer(Modifier.height(12.dp))
             GhostBtn("重试") {
-                if (HqUpdate.newUrl != null && HqUpdate.newVersion != null) HqUpdate.download(ctx) else HqUpdate.check(ctx)
+                HqUpdate.check(ctx)
             }
         }
         HqUpdate.ST_LATEST, HqUpdate.ST_CHECKING -> {
@@ -1863,7 +1543,7 @@ fun ThemeStoreBody() {
         )
         var cat by remember { mutableStateOf("all") }
         val defs = listOf(
-            "all" to "全部", "classic" to "经典", "sky" to "天空", "obsidian" to "曜石",
+            "all" to "全部", "sky" to "天空", "obsidian" to "曜石",
             "magazine" to "杂志", "swiss" to "瑞士", "neon" to "霓虹", "hall" to "展厅"
         )
         val counts = defs.associate { (k, _) -> k to (if (k == "all") list.size else list.count { themeStyleOf(it) == k }) }

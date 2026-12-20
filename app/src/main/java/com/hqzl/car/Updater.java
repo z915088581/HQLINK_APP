@@ -20,6 +20,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -36,16 +37,6 @@ public class Updater {
     public static final String MANIFEST_URL = "https://hqlink-upd.surge.sh/update.json";
 
     private static final ReentrantLock STAGING = new ReentrantLock();
-    private static volatile Offer checkedOffer;
-    private static final class Offer {
-        final String url;
-        final long version;
-        Offer(String url, long version) {
-            this.url = url;
-            this.version = version;
-        }
-    }
-
     public interface ProgressCb {
         void onProgress(long got, long total);
     }
@@ -106,7 +97,6 @@ public class Updater {
             String url = m.optString("url", "");
             boolean has = code > cur && !url.isEmpty();
             if (has) httpsUrl(url);
-            checkedOffer = has ? new Offer(url, code) : null;
             o.put("hasUpdate", has);
             if (has) {
                 o.put("versionCode", code);
@@ -127,22 +117,14 @@ public class Updater {
     }
 
     /** 下载 APK 到应用专属目录（通过 ApkProvider 授权安装器读取）。 */
-    public static void download(Context c, String url, ProgressCb pcb) throws Exception {
+    public static File download(Context c, String url, long expectedVersion, ProgressCb pcb) throws Exception {
+        if (expectedVersion <= 0) throw new IOException("更新版本号无效，请重新检查");
         if (!STAGING.tryLock()) throw new IOException("另一个更新操作正在进行");
         File tmp = null;
         try {
-            Offer offer = checkedOffer;
-            if (offer == null || !offer.url.equals(url)) {
-                // Some classic entry points only pass a URL. Verify it against the
-                // same published manifest before accepting a download.
-                JSONObject checked = checkSync(c);
-                offer = checkedOffer;
-                if (!checked.optBoolean("hasUpdate") || offer == null || !offer.url.equals(url)) {
-                    throw new IOException("更新清单已变化，请重新检查");
-                }
-            }
-            File out = ApkProvider.file(c);
-            tmp = File.createTempFile("update-", ".apk", out.getParentFile());
+            File dir = ApkProvider.directory(c);
+            File out = new File(dir, "update-" + expectedVersion + "-" + UUID.randomUUID() + ".apk");
+            tmp = File.createTempFile("download-", ".apk", dir);
             OkHttpClient cli = new OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
@@ -174,9 +156,11 @@ public class Updater {
                     fo.getFD().sync();
                 }
                 if (total > 0 && tmp.length() != total) throw new Exception("下载不完整");
-                validateUpdate(c, tmp, offer.version);
+                validateUpdate(c, tmp, expectedVersion);
                 // Same-directory rename is atomic; never unlink the previous package first.
                 Os.rename(tmp.getAbsolutePath(), out.getAbsolutePath());
+                pruneOldPackages(dir, out);
+                return out;
             }
         } finally {
             if (tmp != null) tmp.delete();
@@ -251,17 +235,36 @@ public class Updater {
         }
     }
 
-    /** 唤起系统安装器。 */
-    public static boolean install(Context c) {
-        if (!STAGING.tryLock()) return false;
+    private static void pruneOldPackages(File dir, File keep) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7);
+        for (File entry : files) {
+            if (!entry.equals(keep) && ApkProvider.isPackageName(entry.getName()) && entry.lastModified() < cutoff) {
+                entry.delete();
+            }
+        }
+    }
+
+    /** 后台校验固定的暂存版本，安装器只读取该文件对应的 URI。 */
+    public static Intent prepareInstall(Context c, File apk, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0 || apk == null || !apk.isFile()
+                || !ApkProvider.isPackageName(apk.getName())
+                || !ApkProvider.directory(c).getCanonicalFile().equals(apk.getCanonicalFile().getParentFile())) {
+            throw new IOException("更新包不可用，请重新下载");
+        }
+        validateUpdate(c, apk, expectedVersion);
+        Uri u = new Uri.Builder().scheme("content").authority(ApkProvider.AUTHORITY)
+                .appendPath(apk.getName()).build();
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(u, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        return i;
+    }
+
+    /** 主线程只负责发出已经准备好的系统安装请求，不解析 APK。 */
+    public static boolean launchInstall(Context c, Intent i) {
         try {
-            File f = ApkProvider.file(c);
-            if (!f.isFile()) return false;
-            validateUpdate(c, f, 0);
-            Uri u = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + ApkProvider.FILE_NAME);
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(u, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             // 优先直接唤起系统软件包安装器，避免弹出「打开方式」选择框
             String[] pkgs = {"com.android.packageinstaller", "com.google.android.packageinstaller",
                     "com.miui.packageinstaller", "com.huawei.packageinstaller",
@@ -282,8 +285,6 @@ public class Updater {
             return true;
         } catch (Exception e) {
             return false;
-        } finally {
-            STAGING.unlock();
         }
     }
 }

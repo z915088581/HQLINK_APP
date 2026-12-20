@@ -18,23 +18,20 @@ import java.net.URL
 
 data class HqTheme(val id: String, val name: String, val dark: Boolean, val accent: Color)
 
-/** 0.0.0.163 经典版（v162）主题：界面由包内本地 classic 资源承载，常驻本地，不依赖网络 */
-val localThemes: List<HqTheme> = listOf(
-    HqTheme("v162_home", "经典 v162·首页", false, Color(0xFFE56264)),
-    HqTheme("v162_home2", "经典 v162·数据", false, Color(0xFFE44F4D)),
-    HqTheme("v162_service", "经典 v162·服务", false, Color(0xFFCDA191)),
-    HqTheme("v162_mine", "经典 v162·我的", false, Color(0xFFEB7876)),
-)
+/** 不依赖云端的默认原生主题。 */
+internal const val DEFAULT_THEME_ID = "m2"
+private val defaultTheme = HqTheme(DEFAULT_THEME_ID, "通透天空", false, Color(0xFF85ADDD))
 
 const val THEME_MANIFEST_URL = "https://hqlink-upd.surge.sh/themes/themes.json"
 const val THEME_BASE_URL = "https://hqlink-upd.surge.sh/themes"
 
 private val THEME_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,80}")
-internal fun isThemeAssetId(id: String): Boolean = THEME_ID_PATTERN.matches(id)
+private fun isRetiredTheme(id: String): Boolean = id.startsWith("v162", ignoreCase = true)
+internal fun isNativeThemeId(id: String): Boolean = !isRetiredTheme(id) && THEME_ID_PATTERN.matches(id)
 
-/** 主题商店数据源：经典版本地常驻 + 其他主题云端清单（带本地缓存，离线可用上次缓存） */
+/** 主题商店数据源：默认主题本地常驻，其他主题来自云端清单（带本地缓存，离线可用上次缓存） */
 object HqThemeStore {
-    var themes by mutableStateOf(localThemes)
+    var themes by mutableStateOf(listOf(defaultTheme))
         private set
     var loaded by mutableStateOf(false)
         private set
@@ -43,11 +40,15 @@ object HqThemeStore {
     var error by mutableStateOf<String?>(null)
         private set
     private var started = false
+    var imageRefresh by mutableStateOf(0)
+        private set
+    private val ui = Handler(Looper.getMainLooper())
 
     fun load(ctx: Context, force: Boolean = false) {
         if (loading) return
         if (started && loaded && !force) return
         started = true
+        if (force) imageRefresh++
         loading = true
         error = null
         val app = ctx.applicationContext
@@ -57,18 +58,13 @@ object HqThemeStore {
                 val manifestFile = android.util.AtomicFile(File(cacheDir, "themes.json"))
                 fun parse(txt: String): ArrayList<HqTheme> {
                     val arr = JSONObject(txt).optJSONArray("themes") ?: throw Exception("主题清单格式错误")
-                    val list = ArrayList<HqTheme>()
-                    val seen = HashSet<String>()
-                    // 经典版永远排在最前且来自本地
-                    for (t in localThemes) {
-                        list.add(t)
-                        seen.add(t.id)
-                    }
+                    val list = arrayListOf(defaultTheme)
+                    val seen = hashSetOf(DEFAULT_THEME_ID)
                     var validEntry = false
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
                         val id = o.optString("id", "")
-                        if (!isThemeAssetId(id)) continue
+                        if (!isNativeThemeId(id)) continue
                         validEntry = true
                         if (!seen.add(id)) continue
                         val hex = o.optString("accent", "888888").removePrefix("#").padStart(6, '0')
@@ -117,13 +113,18 @@ object HqThemeStore {
                 } catch (_: Exception) {
                     throw Exception("无法加载主题清单，请检查网络后重试")
                 }
-                themes = list
-                loaded = true
-                error = null
+                ui.post {
+                    themes = list
+                    loaded = true
+                    // A cached catalog is usable, but retain an explicit retry affordance.
+                    error = if (fresh == null) "正在使用上次的主题列表" else null
+                    loading = false
+                }
             } catch (e: Exception) {
-                error = e.message ?: "加载失败"
-            } finally {
-                loading = false
+                ui.post {
+                    error = e.message ?: "加载失败"
+                    loading = false
+                }
             }
         }.start()
     }
@@ -131,7 +132,7 @@ object HqThemeStore {
 
 object HqThemeState {
     private const val PREF = "hq_ui"
-    var current by mutableStateOf(localThemes[0])
+    var current by mutableStateOf(defaultTheme)
         private set
 
     /** 启动时恢复上次应用的主题（持久化，重开不丢） */
@@ -140,7 +141,11 @@ object HqThemeState {
             val sp = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             val id = sp.getString("theme_id", "") ?: ""
             if (id.isEmpty()) return
-            var t = localThemes.firstOrNull { it.id == id }
+            if (!isNativeThemeId(id)) {
+                apply(ctx, defaultTheme)
+                return
+            }
+            var t = if (id == DEFAULT_THEME_ID) defaultTheme else null
             if (t == null) {
                 val name = sp.getString("theme_name", id) ?: id
                 val dark = sp.getBoolean("theme_dark", false)
@@ -154,6 +159,7 @@ object HqThemeState {
 
     /** 应用主题并持久化 */
     fun apply(ctx: Context, t: HqTheme) {
+        if (!isNativeThemeId(t.id)) return
         current = t
         try {
             ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
@@ -167,8 +173,6 @@ object HqThemeState {
     }
 }
 
-/** 从经典 v162 我的页「主题商店」入口触发：通知 Compose 打开主题商店 */
-var hqOpenThemeStore by mutableStateOf(false)
 /** 应用内在线更新（Compose 主题共用）：检测 → 下载（带进度）→ 唤起系统安装器；底层复用 hqapi 的 Updater 与同一份 update.json */
 object HqUpdate {
     const val ST_IDLE = 0
@@ -180,6 +184,7 @@ object HqUpdate {
     const val ST_INSTALLING = 6
     const val ST_NEED_PERM = 7
     const val ST_ERROR = 8
+    const val ST_VALIDATING = 9
 
     var stage by mutableStateOf(ST_IDLE)
         private set
@@ -187,8 +192,11 @@ object HqUpdate {
         private set
     var newVersion by mutableStateOf<String?>(null)
         private set
-    var newUrl by mutableStateOf<String?>(null)
-        private set
+    private data class Offer(val url: String, val versionCode: Long)
+    private data class Staged(val offer: Offer, val file: File)
+    private var offered: Offer? = null
+    private var staged: Staged? = null
+    private var resumed = false
     var notes by mutableStateOf("")
         private set
     var totalBytes by mutableStateOf(0L)
@@ -214,13 +222,13 @@ object HqUpdate {
     }
 
     fun check(ctx: Context) {
-        if (stage == ST_CHECKING || stage == ST_DOWNLOADING) return
+        if (stage == ST_CHECKING || stage == ST_DOWNLOADING || stage == ST_VALIDATING || staged != null) return
         val app = ctx.applicationContext
         currentVersion(app)
         stage = ST_CHECKING
         message = "正在检查更新…"
         newVersion = null
-        newUrl = null
+        offered = null
         notes = ""
         Thread {
             var r: JSONObject? = null
@@ -242,14 +250,20 @@ object HqUpdate {
             }
             val cur = res.optString("currentName", currentVersionName)
             if (res.optBoolean("hasUpdate", false)) {
-                val name = res.optString("versionName", res.optInt("versionCode", 0).toString())
+                val code = res.optLong("versionCode", 0L)
+                val name = res.optString("versionName", code.toString())
                 val url = res.optString("url", "")
+                if (code <= 0 || url.isBlank()) {
+                    main.post { stage = ST_ERROR; message = "更新清单缺少下载信息，请重新检查" }
+                    return@Thread
+                }
+                val offer = Offer(url, code)
                 val note = res.optString("notes", "")
                 val size = res.optLong("size", 0L)
                 main.post {
                     currentVersionName = cur
                     newVersion = name
-                    newUrl = url
+                    offered = offer
                     notes = note
                     totalBytes = size
                     gotBytes = 0L
@@ -269,8 +283,8 @@ object HqUpdate {
 
     /** 从发现新版本 → 下载 APK（实时进度）→ 完成后自动唤起安装 */
     fun download(ctx: Context) {
-        val url = newUrl ?: return
-        if (stage == ST_DOWNLOADING || stage == ST_READY || stage == ST_INSTALLING || stage == ST_NEED_PERM) return
+        if (stage != ST_AVAILABLE || staged != null) return
+        val offer = offered ?: return
         val app = ctx.applicationContext
         stage = ST_DOWNLOADING
         progress = 0f
@@ -278,7 +292,7 @@ object HqUpdate {
         message = "正在下载新版本…"
         Thread {
             try {
-                Updater.download(app, url) { got, total ->
+                val file = Updater.download(app, offer.url, offer.versionCode) { got, total ->
                     main.post {
                         gotBytes = got
                         if (total > 0) {
@@ -289,48 +303,85 @@ object HqUpdate {
                     }
                 }
                 main.post {
+                    staged = Staged(offer, file)
+                    offered = null
                     progress = 1f
                     if (totalBytes > 0) gotBytes = totalBytes
                     stage = ST_READY
-                    message = "下载完成，准备安装…"
-                    install(app)
+                    message = "下载完成，等待安装"
+                    if (resumed) install(app)
                 }
             } catch (e: Exception) {
-                val m = e.message ?: "下载失败"
-                main.post { stage = ST_ERROR; message = "下载失败：$m" }
+                main.post {
+                    offered = null
+                    stage = ST_ERROR
+                    message = "下载失败：${e.message ?: "更新包不可用"}；请重新检查"
+                }
             }
         }.start()
     }
 
-    /** 唤起系统安装器；未授予「安装未知应用」时先跳授权页，回到应用后由 onResume 自动继续 */
     fun install(ctx: Context) {
+        if (stage != ST_READY && stage != ST_NEED_PERM) return
+        val selected = staged ?: return
         val app = ctx.applicationContext
-        try {
-            if (!Updater.canInstall(app)) {
-                stage = ST_NEED_PERM
-                message = "请先允许「安装未知应用」，授权后返回应用会自动继续安装"
-                Updater.openInstallPermission(app)
-                return
-            }
-            val ok = Updater.install(app)
-            if (ok) {
-                stage = ST_INSTALLING
-                message = "已唤起系统安装器，按提示完成安装"
-            } else {
-                stage = ST_ERROR
-                message = "无法唤起系统安装器"
-            }
-        } catch (e: Exception) {
-            stage = ST_ERROR
-            message = "安装启动失败"
+        if (!resumed) return
+        if (!Updater.canInstall(app)) {
+            stage = ST_NEED_PERM
+            message = "允许「安装未知应用」后返回；也可取消安装"
+            Updater.openInstallPermission(app)
+            return
         }
+        stage = ST_VALIDATING
+        message = "正在校验安装包…"
+        Thread {
+            try {
+                val intent = Updater.prepareInstall(app, selected.file, selected.offer.versionCode)
+                main.post {
+                    if (staged !== selected || stage != ST_VALIDATING) return@post
+                    if (!resumed) {
+                        stage = ST_READY
+                        message = "校验完成，点「立即安装」继续"
+                    } else if (Updater.launchInstall(app, intent)) {
+                        stage = ST_INSTALLING
+                        message = "已唤起系统安装器，按提示完成安装"
+                    } else {
+                        stage = ST_READY
+                        message = "无法唤起系统安装器，可重试或取消"
+                    }
+                }
+            } catch (e: Exception) {
+                main.post {
+                    if (staged !== selected) return@post
+                    staged = null
+                    stage = ST_ERROR
+                    message = "安装包校验失败：${e.message ?: "请重新检查更新"}"
+                }
+            }
+        }.start()
     }
 
-    /** ComposeMainActivity.onResume 调用：从授权页回来且已授权 → 自动继续安装 */
+    fun cancelInstall() {
+        if (stage != ST_READY && stage != ST_NEED_PERM && stage != ST_INSTALLING) return
+        // Keep the immutable file in case the system installer still owns its URI.
+        staged = null
+        offered = null
+        newVersion = null
+        stage = ST_IDLE
+        message = "已取消本次安装"
+    }
+
+    fun onPause() {
+        resumed = false
+    }
+
     fun onResume(ctx: Context) {
-        try {
-            if (stage == ST_NEED_PERM && Updater.canInstall(ctx.applicationContext)) install(ctx.applicationContext)
-        } catch (ignored: Exception) {
+        resumed = true
+        if (stage == ST_NEED_PERM && staged != null && Updater.canInstall(ctx.applicationContext)) {
+            install(ctx.applicationContext)
+        } else if (stage == ST_INSTALLING) {
+            stage = ST_READY
+            message = "已返回应用，若未安装可重试或取消"
         }
     }
 }
@@ -344,7 +395,6 @@ fun hqFmtSize(bytes: Long): String = when {
 /** 主题 → 整套界面风格：不同风格有各自的布局/组件/字体/Dock，不只是换壁纸 */
 fun themeStyleOf(th: HqTheme): String {
     val id = th.id
-    if (id.startsWith("v162")) return "classic"
     return when (id) {
         "m1" -> "obsidian"
         "m2" -> "sky"
@@ -366,7 +416,7 @@ fun themeStyleName(th: HqTheme): String = themeCustomStyle(th.id) ?: when (theme
     "hall" -> "展厅"
     else -> "经典"
 }
-/** 真实账号态（与经典 WebView / HQBridge 共用 SharedPreferences "hq"）：Compose 主题也读真实账号，切主题不掉账号 */
+/** 真实账号态（沿用原 SharedPreferences "hq"）：Compose 主题也读真实账号，切主题不掉账号 */
 object HqAccount {
     var loggedIn by mutableStateOf(false)
         private set
@@ -400,7 +450,7 @@ object HqAccount {
         refresh(ctx)
     }
 
-    /** 保存 Api.login 返回的登录态（与 HQBridge.login 相同字段），返回是否成功 */
+    /** 保存 Api.login 返回的登录态，返回是否成功 */
     fun saveLogin(ctx: Context, phoneIn: String, body: String): Boolean {
         return try {
             val o = JSONObject(body)

@@ -2,38 +2,20 @@
 
 一个面向红旗 H5 车主的非官方 Android 客户端开源项目：把官方 App 里分散的车辆状态、车控、服务预约、保养记录、周边门店与用车工具，整合成一个更轻、更顺手的车机互联界面。
 
-当前开源版本为 Compose 重构后的 V2（v0.0.0.180）：原生 Jetpack Compose 主题 + 经典 WebView 主题双引擎，包含完整的本地源码与**云端主题资源**。
+本分支只保留原生 Jetpack Compose 界面。旧版经典主题、JS 桥接和仅在经典界面提供的 2D/2.5D/3D 展台与车漆交互不再随 APK 提供；原生界面的车辆图片与主题预览仍可用。已有的经典主题选择会自动迁移到内置「通透天空」，不清除账号或其他应用数据。
 
 > 本项目为非官方开源项目，与一汽红旗无隶属或合作关系。所有商标、车型名称归其权利人所有。
 
-
-## 预览
-
-![预览图](docs/cover.jpg)
-
-| 2D 爱车页 | 2.5D 白底棚拍 | 3D 黑色方格展台 |
-| --- | --- | --- |
-| ![2D](docs/preview-2d.jpg) | ![2.5D](docs/preview-25d.jpg) | ![3D](docs/preview-3d.jpg) |
-
-## 软件界面预览
-
-![软件界面](docs/screens.jpg)
-
-| 爱车 · 3D 方格展台 | 全部车控 | 服务 | 我的 |
-| --- | --- | --- |
-| ![爱车](docs/screens/home.jpg) | ![车控](docs/screens/control.jpg) | ![服务](docs/screens/service.jpg) | ![我的](docs/screens/mine.jpg) |
 
 ## 功能
 
 - 车辆状态：车门、车锁、车窗、天窗、后备箱、胎压、油量、续航、位置等
 - 车控：解闭锁、寻车、空调、车窗/天窗/后备箱控制等（以官方接口权限为准）
-- **多主题系统**：共 50 套主题
-  - 4 套经典 WebView 主题：经典 v162·首页 / 数据 / 服务 / 我的
+- **多主题系统**：共 46 套 Compose 主题
   - 46 套 Compose 原生主题：曜石玻璃、通透天空、杂志奢享、天空·海岸、晨曦云海、城市霓虹、瑞士极简、曜石极光、极简雪原、黑金展厅、杂志·留白/拼贴/立轴/夜宴、晴空·车门/控制/数据/保养/服务、暮色·车况/解锁/我的/档案，以及概念 A–P 系列
   - 云端主题商店：在线拉取主题清单与背景/缩略图，本地缓存；主题交互动画、Dock 选中无色处理、导航栏展开动画
 - **真实数据优先**：登录后时间/日期、车况、车辆位置、地图位置、车型/车牌、驾驶数据等按账号实时获取；未登录时保留本地演示数据，并在关于页标注“本地模拟数据，仅用于体验”
 - 账号：官方短信验证码登录、扫码/同步码导入登录态、本机/多设备登录态同步、退出登录二次确认、生物识别
-- 爱车展台（经典主题）：2D 静态图 / 2.5D 白底棚拍展台 / 3D 黑色方格展台，支持主题车漆
 - 服务：服务预约、服务权益、服务记录、保养计划、附近门店
 - 用车工具：保险到期提醒、保养提醒、违章/年检等常用入口
 - 在线更新：检查更新、下载 APK、唤起系统安装器
@@ -41,7 +23,6 @@
 ## 技术栈
 
 - 界面：Kotlin + Jetpack Compose（Material 3）+ Android View/XML 传统页面
-- 经典主题：WebView + 原生 JS/CSS + Three.js（GLTFLoader、`h5.glb`）
 - 网络：OkHttp 4 + 原生 `HttpURLConnection`
 - 登录与签名：Java 实现的官方网关直连（mTLS + 动态签名 + 短信验证码）
 - 扫码：ZXing core
@@ -60,18 +41,16 @@ HongqiLINK-open/
 │     │  ├─ ThemeHomes*.kt            # 46 套 Compose 主题界面实现
 │     │  ├─ ThemeData.kt              # 主题清单拉取、背景/缩略图加载、在线更新
 │     │  ├─ CarData.kt                # 登录账号真实车况/位置/驾驶数据层
-│     │  ├─ HQBridge.kt / HqNative.kt / SyncUi.kt / ProfileUi.kt / HqDialogs.kt
-│     │  └─ Api.java / MainActivity.java / Updater.java / ScanActivity.java 等
+│     │  └─ HqNative.kt / ProfileUi.kt / Updater.java / ScanActivity.java 等
 │     ├─ res/                     # 原生资源与布局
 │     └─ assets/
-│        ├─ classic/www/          # 经典 WebView 前端（app.js / style.css / car3d.js / h5.glb / car360 等）
-│        ├─ themes/thumb/         # 4 套经典主题的本地缩略图
-│        └─ www/img/              # 经典页共用图片
+│        ├─ themes/bg 与 themes/thumb # 内置默认主题
+│        └─ www/img/              # 原生主题共用车型图片
 ├─ cloud/
 │  └─ themes/                     # 云端主题完整资源（见下）
-│     ├─ themes.json              # 50 套主题清单（id / name / dark / accent）
-│     ├─ bg/<id>.jpg              # 主题背景图（50 张）
-│     └─ thumb/<id>.jpg           # 主题商店缩略图（50 张）
+│     ├─ themes.json              # 46 套主题清单（id / name / dark / accent）
+│     ├─ bg/<id>.jpg              # 主题背景图（46 张）
+│     └─ thumb/<id>.jpg           # 主题商店缩略图（46 张）
 ├─ docs/                          # 预览图
 ├─ build.gradle
 ├─ settings.gradle
@@ -85,7 +64,7 @@ HongqiLINK-open/
 1. **主题界面源码**：`app/src/main/java/com/hqzl/car/ThemeHomes.kt`、`ThemeHomes2.kt`、`ThemeHomes3.kt`、`ThemeHomes4.kt`，以及主题框架 `ThemeData.kt`、`ThMotion.kt`、`ComposeMainActivity.kt`。
 2. **主题云端资源**：`cloud/themes/`
    - `themes.json`：主题清单，字段 `id`、`name`、`dark`、`accent`
-   - `bg/<id>.jpg`：主题背景图，用于非经典主题的背景（Compose 端按需拉取并缓存）
+   - `bg/<id>.jpg`：主题背景图，用于在线主题的背景（Compose 端按需拉取并缓存）
    - `thumb/<id>.jpg`：主题商店列表缩略图
 
 ### 自建云端主题
@@ -115,9 +94,9 @@ const val THEME_BASE_URL = "https://你的域名/themes"
 # 静态检查报告：./gradlew :app:lintDebug
 ```
 
-生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
+生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。用 `python3 tools/check_native_apk.py app/build/outputs/apk/release/app-release-unsigned.apk` 检查经收缩的发布包没有经典网页资源和 WebView 类型。检查未收缩的 Debug 包时，加 `--debug-dexdump <SDK 的 dexdump 路径>`；该模式只允许 AndroidX 自带的地址识别兼容调用，不允许 WebView 界面。
 
-说明：Java 源码（`Api.java`、`MainActivity.java`、`Updater.java` 等）已直接放在 `app/src/main/java/com/hqzl/car/` 随 Gradle 一起编译，不再依赖预编译的 `hqapi.jar`。
+说明：Java 源码（`Api.java`、`Updater.java` 等）已直接放在 `app/src/main/java/com/hqzl/car/` 随 Gradle 一起编译，不再依赖预编译的 `hqapi.jar`。
 
 ### 客户端证书
 
@@ -125,26 +104,20 @@ const val THEME_BASE_URL = "https://你的域名/themes"
 
 ### 自建后端
 
-开源版本已移除个人服务器地址。在线反馈广场、停车照片云端存储等功能需要一个你自己的后端：
-
-- `app/src/main/java/com/hqzl/car/HQBridge.kt` 中的 `FEEDBACK_BASE`
-- `app/src/main/java/com/hqzl/car/MainActivity.java` 中 `feedbackHttp()` 的地址
-- `app/src/main/assets/classic/www/app.js` 中的 `FB_API_BASE`
-
-默认均为占位地址 `https://feedback.example.com/hqapi`，不部署后端时仅这些云端功能不可用，不影响车辆状态、车控与主题功能。
+如需启用原生界面中的在线反馈，请配置项目的独立后端；本仓库没有部署该后端。
 
 ## 配置与隐私
 
-- 开源版本已移除个人手机号、VIN、账号 ID、签名密码、本地 SDK 路径、个人服务器地址等敏感信息
-- 登录态与车辆数据保存在本机 SharedPreferences / localStorage，不会上传到第三方服务器
-- 官方接口均直连官方域名（`fawtsp-appgw.faw.cn`、`hqapp.faw.cn`），本项目不提供任何代理服务器
+- 本分支沿用原生应用的本地账户偏好，不因迁移经典主题而清除。
+- 更新下载只使用 HTTPS；用户确认的版本号和地址一并绑定，授权返回后安装同一个已核验的暂存包。
+- 更新包需和当前安装版本使用同一签名；调试包不能覆盖不同签名的正式包。
 
 ## 开源协议
 
 除非另有说明，本项目源码采用 [MIT License](LICENSE) 开源。
 
-- `app/src/main/assets/classic/www/h5.glb`、`app/src/main/assets/classic/www/car360/`、`app/src/main/assets/classic/www/paint_mask.png`、`app/src/main/assets/classic/www/paint/`、`cloud/themes/bg/`、`cloud/themes/thumb/` 等车型/渲染/主题视觉素材仅用于学习交流，版权归原作者或权利人所有，不在 MIT 协议覆盖范围内（详见 `NOTICE`）
-- 第三方库 Jetpack Compose、Three.js、GLTFLoader、OkHttp、ZXing 遵循各自许可证
+- 原生界面沿用的车型图片和主题背景、缩略图不在 MIT 授权范围内，详见 `NOTICE`。
+- 第三方库 Jetpack Compose、OkHttp、ZXing 遵循各自许可证
 
 ## 免责声明
 
