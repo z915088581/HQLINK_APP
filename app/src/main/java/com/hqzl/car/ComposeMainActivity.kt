@@ -184,19 +184,29 @@ private fun rememberThemeImageState(kind: String, id: String): ThemeImageState {
         with(LocalDensity.current) { 216.dp.roundToPx() }.coerceIn(216, 640)
     } else 1280
     val sourceKey = "$kind/$id"
-    val key = "$sourceKey/$edge"
-    var bmp by remember(key) { mutableStateOf(themeBitmapCache.get(key)) }
-    var loading by remember(key) { mutableStateOf(bmp == null) }
-    LaunchedEffect(key, HqThemeStore.imageRefresh) {
-        if (bmp != null) return@LaunchedEffect
-        loading = true
-        bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            themeBitmapLocks[(sourceKey.hashCode() and Int.MAX_VALUE) % themeBitmapLocks.size].withLock {
+    val assetVersion = HqThemeStore.themes.firstOrNull { it.id == id }?.assetVersion
+    val generation = if (id == DEFAULT_THEME_ID) 0 else HqThemeStore.imageRefresh
+    val revision = "$sourceKey/${assetVersion ?: "-"}"
+    val key = "$revision/$edge/$generation"
+    // Keep the old pixels visible until a valid replacement is ready.
+    var bmp by remember(sourceKey, edge) { mutableStateOf(themeBitmapCache.get(key)) }
+    var loading by remember(sourceKey, edge) { mutableStateOf(bmp == null) }
+    LaunchedEffect(key) {
+        loading = bmp == null
+        val replacement = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            themeBitmapLocks[themeStripe(sourceKey)].withLock {
                 themeBitmapCache.get(key) ?: themeBitmapBudget.withPermit {
-                    loadThemeBitmap(ctx, kind, id, edge)?.also { themeBitmapCache.put(key, it) }
+                    val refresh = generation > 0 && themeRefreshed.get(revision) != generation
+                    val loaded = loadThemeBitmap(ctx, kind, id, edge, assetVersion, refresh)
+                    if (loaded?.current == true) {
+                        themeBitmapCache.put(key, loaded.bitmap)
+                        if (refresh) themeRefreshed.put(revision, generation)
+                    }
+                    loaded?.bitmap
                 }
             }
         }
+        if (replacement != null) bmp = replacement
         loading = false
     }
     return ThemeImageState(remember(bmp) { bmp?.asImageBitmap() }, loading)
@@ -204,38 +214,72 @@ private fun rememberThemeImageState(kind: String, id: String): ThemeImageState {
 
 private const val MAX_THEME_IMAGE_BYTES = 12L * 1024 * 1024
 private val themeBitmapBudget = kotlinx.coroutines.sync.Semaphore(2)
+private val themeDecodeBudget = java.util.concurrent.Semaphore(2)
 private val themeBitmapLocks = Array(32) { kotlinx.coroutines.sync.Mutex() }
+// Cancelled OkHttp callbacks can outlive their Compose coroutine briefly.
+private val themePublishLocks = Array(32) { Any() }
+private fun themeStripe(sourceKey: String): Int = (sourceKey.hashCode() and Int.MAX_VALUE) % themeBitmapLocks.size
+private val themeRefreshed = android.util.LruCache<String, Int>(256)
 private val themeBitmapCache = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
 }
+private data class LoadedThemeImage(val bitmap: Bitmap, val current: Boolean)
 
-private fun decodeThemeBitmap(targetEdge: Int, open: () -> java.io.InputStream): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    open().use { BitmapFactory.decodeStream(it, null, bounds) }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val edge = maxOf(bounds.outWidth, bounds.outHeight)
-    var factor = 1
-    // Pick a power of two at or above display size where feasible; still bound oversized inputs.
-    while (edge.toLong() / (factor * 2L) >= targetEdge) factor *= 2
-    val maxDecodedEdge = if (targetEdge <= 640) 640 else 1280
-    while (edge.toLong() / factor > maxDecodedEdge) factor *= 2
-    val options = BitmapFactory.Options().apply {
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-        inSampleSize = factor
+private fun decodeThemeBitmap(
+    targetEdge: Int,
+    active: () -> Boolean = { true },
+    open: () -> java.io.InputStream,
+): Bitmap? {
+    themeDecodeBudget.acquire()
+    try {
+        if (!active()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open().use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || !active()) return null
+        val edge = maxOf(bounds.outWidth, bounds.outHeight)
+        var factor = 1
+        while (edge.toLong() / (factor * 2L) >= targetEdge) factor *= 2
+        val maxDecodedEdge = if (targetEdge <= 640) 640 else 1280
+        while (edge.toLong() / factor > maxDecodedEdge) factor *= 2
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inSampleSize = factor
+        }
+        return open().use { BitmapFactory.decodeStream(it, null, options) }
+    } finally {
+        themeDecodeBudget.release()
     }
-    return open().use { BitmapFactory.decodeStream(it, null, options) }
 }
 
-private suspend fun loadThemeBitmap(ctx: android.content.Context, kind: String, id: String, edge: Int): Bitmap? {
+private suspend fun loadThemeBitmap(
+    ctx: android.content.Context,
+    kind: String,
+    id: String,
+    edge: Int,
+    version: String?,
+    refresh: Boolean,
+): LoadedThemeImage? {
     return try {
-        if (id == DEFAULT_THEME_ID) return decodeThemeBitmap(edge) { ctx.assets.open("themes/$kind/$id.jpg") }
-        val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
-        val file = java.io.File(dir, "${kind}_$id.jpg")
-        if (file.isFile && file.length() in 1..MAX_THEME_IMAGE_BYTES) {
-            decodeThemeBitmap(edge) { file.inputStream() }?.let { return it }
+        if (id == DEFAULT_THEME_ID) {
+            return decodeThemeBitmap(edge) { ctx.assets.open("themes/$kind/$id.jpg") }
+                ?.let { LoadedThemeImage(it, true) }
         }
-        val req = okhttp3.Request.Builder().url("$THEME_BASE_URL/$kind/$id.jpg").build()
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
+        val stem = "${kind}_$id"
+        val legacyName = "$stem.jpg"
+        val file = java.io.File(dir, if (version == null) legacyName else "$stem@$version.jpg")
+        fun decodeFile(candidate: java.io.File): Bitmap? =
+            if (candidate.isFile && candidate.length() in 1..MAX_THEME_IMAGE_BYTES) {
+                runCatching { decodeThemeBitmap(edge) { candidate.inputStream() } }.getOrNull()
+            } else null
+        val existing = decodeFile(file)
+        if (!refresh && existing != null) return LoadedThemeImage(existing, true)
+        val query = if (version == null) "" else "?assetVersion=$version"
+        val req = okhttp3.Request.Builder()
+            .url("$THEME_BASE_URL/$kind/$id.jpg$query")
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .build()
+        val downloaded: Bitmap? = kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
             val call = themeImageHttp.newCall(req)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : okhttp3.Callback {
@@ -247,7 +291,7 @@ private suspend fun loadThemeBitmap(ctx: android.content.Context, kind: String, 
                     val decoded = try {
                         response.use {
                             if (!continuation.isActive || !it.isSuccessful) null
-                            else readThemeBitmapResponse(it, file, edge) { continuation.isActive }
+                            else readThemeBitmapResponse(it, file, stem, edge, "$kind/$id") { continuation.isActive }
                         }
                     } catch (_: Exception) {
                         null
@@ -255,6 +299,14 @@ private suspend fun loadThemeBitmap(ctx: android.content.Context, kind: String, 
                     if (continuation.isActive) continuation.resume(decoded)
                 }
             })
+        }
+        if (downloaded != null) LoadedThemeImage(downloaded, true) else {
+            val fallback = existing ?: dir.listFiles().orEmpty()
+                .filter { it.name == legacyName || (it.name.startsWith("$stem@") && it.name.endsWith(".jpg")) }
+                .sortedByDescending { it.lastModified() }
+                .firstNotNullOfOrNull(::decodeFile)
+            // Never cache old pixels as if the requested version had loaded.
+            fallback?.let { LoadedThemeImage(it, false) }
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -266,7 +318,9 @@ private suspend fun loadThemeBitmap(ctx: android.content.Context, kind: String, 
 private fun readThemeBitmapResponse(
     response: okhttp3.Response,
     file: java.io.File,
+    stem: String,
     edge: Int,
+    sourceKey: String,
     active: () -> Boolean,
 ): Bitmap? {
     val body = response.body ?: return null
@@ -289,12 +343,17 @@ private fun readThemeBitmapResponse(
             }
         }
         if (!active() || (expected >= 0 && expected != written)) return null
-        val decoded = decodeThemeBitmap(edge) { tmp.inputStream() } ?: return null
-        if (!active()) return null
-        try {
-            android.system.Os.rename(tmp.absolutePath, file.absolutePath)
-        } catch (_: android.system.ErrnoException) {
-            // Still display the decoded image if storage is temporarily unavailable.
+        val decoded = decodeThemeBitmap(edge, active) { tmp.inputStream() } ?: return null
+        synchronized(themePublishLocks[themeStripe(sourceKey)]) {
+            if (!active()) return null
+            try {
+                android.system.Os.rename(tmp.absolutePath, file.absolutePath)
+            } catch (_: android.system.ErrnoException) {
+                return decoded // Keep the old disk image when caching is unavailable.
+            }
+            file.parentFile?.listFiles().orEmpty().filter {
+                it != file && (it.name == "$stem.jpg" || (it.name.startsWith("$stem@") && it.name.endsWith(".jpg")))
+            }.forEach { it.delete() }
         }
         return decoded
     } finally {
@@ -1506,6 +1565,7 @@ fun AboutBody() {
                     HqUpdate.ST_DOWNLOADING -> "下载中 ${(HqUpdate.progress * 100).toInt()}%"
                     HqUpdate.ST_VALIDATING, HqUpdate.ST_RESTORING -> "处理更新"
                     HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> "待安装"
+                    HqUpdate.ST_RESTORE_ERROR -> "待安装包暂未恢复"
                     HqUpdate.ST_ERROR -> "失败 · 点击重试"
                     else -> "点击检查"
                 }
@@ -1589,6 +1649,12 @@ fun AboutBody() {
             }
             GhostBtn("取消本次安装") { HqUpdate.cancelInstall(ctx) }
         }
+        HqUpdate.ST_RESTORE_ERROR -> {
+            Text(HqUpdate.message ?: "暂时无法恢复安装包", color = Ink2, fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
+            GhostBtn("重试恢复") { HqUpdate.retryRestore(ctx) }
+            GhostBtn("放弃本次更新") { HqUpdate.forgetFailedRestore(ctx) }
+        }
         HqUpdate.ST_ERROR -> {
             CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
                 Column(Modifier.padding(18.dp)) {
@@ -1624,7 +1690,9 @@ fun ThemeStoreBody(onBack: () -> Unit) {
         "magazine" to "杂志", "swiss" to "瑞士", "neon" to "霓虹", "hall" to "展厅"
     )
     val counts = defs.associate { (k, _) -> k to (if (k == "all") list.size else list.count { themeStyleOf(it) == k }) }
-    val shown = if (cat == "all") list else list.filter { themeStyleOf(it) == cat }
+    val activeCat = cat.takeIf { it == "all" || (counts[it] ?: 0) > 0 } ?: "all"
+    LaunchedEffect(activeCat, cat) { if (cat != activeCat) cat = activeCat }
+    val shown = if (activeCat == "all") list else list.filter { themeStyleOf(it) == activeCat }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
@@ -1655,7 +1723,7 @@ fun ThemeStoreBody(onBack: () -> Unit) {
                     when {
                         HqThemeStore.loading && !HqThemeStore.loaded -> "正在从云端获取主题列表…"
                         HqThemeStore.error != null -> "云端加载失败：${HqThemeStore.error} · 点击重试"
-                        else -> "按风格横向分类 · 点击标签切换 · 点击主题立即应用"
+                        else -> "点击刷新主题和图片 · 点击主题立即应用"
                     },
                     color = if (HqThemeStore.error != null) Color(0xFFE5484D) else Ink3,
                     fontSize = 11.sp, fontWeight = FontWeight.Medium,
@@ -1669,7 +1737,7 @@ fun ThemeStoreBody(onBack: () -> Unit) {
                     defs.forEach { (k, label) ->
                         val n = counts[k] ?: 0
                         if (k == "all" || n > 0) {
-                            val sel = cat == k
+                            val sel = activeCat == k
                             Row(
                                 Modifier.clip(RoundedCornerShape(50))
                                     .background(if (sel) Gold else Card)

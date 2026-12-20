@@ -1,5 +1,6 @@
 package com.hqzl.car;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -18,6 +19,10 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.UUID;
@@ -194,30 +199,41 @@ public class Updater {
         return info.signatures;
     }
 
+    public static final class InvalidStagedUpdateException extends IOException {
+        InvalidStagedUpdateException(String message) { super(message); }
+    }
+
+    public enum LaunchResult { LAUNCHED, NOT_LAUNCHED, UNCERTAIN }
+
     private static void validateUpdate(Context c, File apk, long expectedVersion) throws Exception {
         PackageManager pm = c.getPackageManager();
         int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES
                 : PackageManager.GET_SIGNATURES;
         PackageInfo installed = pm.getPackageInfo(c.getPackageName(), flags);
         PackageInfo candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
-        if (candidate == null || !c.getPackageName().equals(candidate.packageName)) {
-            throw new IOException("安装包无效或应用不匹配");
+        // Archive parsing can also fail because of transient I/O. Keep ambiguous records for retry.
+        if (candidate == null) throw new IOException("暂时无法解析安装包");
+        if (!c.getPackageName().equals(candidate.packageName)) {
+            throw new InvalidStagedUpdateException("安装包与当前应用不匹配");
         }
         if (candidate.applicationInfo == null) throw new IOException("安装包缺少应用信息");
         if (candidate.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) {
-            throw new IOException("此更新包要求 Android API " + candidate.applicationInfo.minSdkVersion
+            throw new InvalidStagedUpdateException("此更新包要求 Android API " + candidate.applicationInfo.minSdkVersion
                     + "，当前为 API " + Build.VERSION.SDK_INT);
         }
         long version = versionCode(candidate);
         if (version <= versionCode(installed) || (expectedVersion > 0 && version != expectedVersion)) {
-            throw new IOException("安装包版本与更新清单或已安装版本不符");
+            throw new InvalidStagedUpdateException("安装包版本与更新清单或已安装版本不符");
         }
         Signature[] installedSigners = currentSigners(installed);
         Signature[] candidateSigners = currentSigners(candidate);
         if (installedSigners == null || candidateSigners == null || installedSigners.length == 0
-                || candidateSigners.length == 0 || !new HashSet<>(Arrays.asList(installedSigners))
-                        .equals(new HashSet<>(Arrays.asList(candidateSigners)))) {
-            throw new IOException("安装包签名与当前应用不一致");
+                || candidateSigners.length == 0) {
+            throw new IOException("暂时无法读取安装包签名");
+        }
+        if (!new HashSet<>(Arrays.asList(installedSigners))
+                .equals(new HashSet<>(Arrays.asList(candidateSigners)))) {
+            throw new InvalidStagedUpdateException("安装包签名与当前应用不一致");
         }
     }
 
@@ -269,16 +285,23 @@ public class Updater {
     }
 
     private static File checkedStagedFile(Context c, File apk) throws IOException {
-        if (apk == null || !apk.isFile() || !ApkProvider.isPackageName(apk.getName())
+        if (apk == null || !ApkProvider.isPackageName(apk.getName())
                 || !ApkProvider.directory(c).getCanonicalFile().equals(apk.getCanonicalFile().getParentFile())) {
-            throw new IOException("更新包不可用，请重新下载");
+            throw new InvalidStagedUpdateException("更新包记录无效");
         }
+        final BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(apk.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException e) {
+            throw new InvalidStagedUpdateException("更新包已经不存在");
+        }
+        if (!attrs.isRegularFile()) throw new InvalidStagedUpdateException("更新包不是普通文件");
         return apk;
     }
 
     /** 恢复前在后台重新核对；不启动安装器。 */
     public static File restoreStaged(Context c, String name, long expectedVersion) throws Exception {
-        if (expectedVersion <= 0 || !ApkProvider.isPackageName(name)) throw new IOException("更新记录无效");
+        if (expectedVersion <= 0 || !ApkProvider.isPackageName(name)) throw new InvalidStagedUpdateException("更新记录无效");
         File apk = checkedStagedFile(c, new File(ApkProvider.directory(c), name));
         validateUpdate(c, apk, expectedVersion);
         return apk;
@@ -309,29 +332,33 @@ public class Updater {
         return i;
     }
 
-    /** 主线程只负责发出已经准备好的系统安装请求，不解析 APK。 */
-    public static boolean launchInstall(Context c, Intent i) {
-        try {
-            // 优先直接唤起系统软件包安装器，避免弹出「打开方式」选择框
-            String[] pkgs = {"com.android.packageinstaller", "com.google.android.packageinstaller",
-                    "com.miui.packageinstaller", "com.huawei.packageinstaller",
-                    "com.oppo.packageinstaller", "com.vivo.packageinstaller",
-                    "com.samsung.android.packageinstaller"};
-            for (String p : pkgs) {
-                try {
-                    Intent t = new Intent(i);
-                    t.setPackage(p);
-                    if (t.resolveActivity(c.getPackageManager()) != null) {
-                        c.startActivity(t);
-                        return true;
-                    }
-                } catch (Exception ignored) {
-                }
+    /** 主线程只发系统请求；未知异常不能当作确定未交付。 */
+    public static LaunchResult launchInstall(Context c, Intent i) {
+        String[] pkgs = {"com.android.packageinstaller", "com.google.android.packageinstaller",
+                "com.miui.packageinstaller", "com.huawei.packageinstaller",
+                "com.oppo.packageinstaller", "com.vivo.packageinstaller",
+                "com.samsung.android.packageinstaller"};
+        for (String p : pkgs) {
+            Intent t = new Intent(i).setPackage(p);
+            try {
+                if (t.resolveActivity(c.getPackageManager()) == null) continue;
+            } catch (RuntimeException ignored) {
+                continue; // No dispatch was attempted.
             }
+            LaunchResult result = dispatch(c, t);
+            if (result != LaunchResult.NOT_LAUNCHED) return result;
+        }
+        return dispatch(c, i);
+    }
+
+    private static LaunchResult dispatch(Context c, Intent i) {
+        try {
             c.startActivity(i);
-            return true;
-        } catch (Exception e) {
-            return false;
+            return LaunchResult.LAUNCHED;
+        } catch (ActivityNotFoundException | SecurityException knownFailure) {
+            return LaunchResult.NOT_LAUNCHED;
+        } catch (RuntimeException uncertain) {
+            return LaunchResult.UNCERTAIN;
         }
     }
 }

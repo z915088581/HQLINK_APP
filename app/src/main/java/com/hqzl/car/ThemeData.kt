@@ -16,7 +16,13 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class HqTheme(val id: String, val name: String, val dark: Boolean, val accent: Color)
+data class HqTheme(
+    val id: String,
+    val name: String,
+    val dark: Boolean,
+    val accent: Color,
+    val assetVersion: String? = null,
+)
 
 /** 不依赖云端的默认原生主题。 */
 internal const val DEFAULT_THEME_ID = "m2"
@@ -25,6 +31,7 @@ private val defaultTheme = HqTheme(DEFAULT_THEME_ID, "通透天空", false, Colo
 const val THEME_MANIFEST_URL = "https://hqlink-upd.surge.sh/themes/themes.json"
 const val THEME_BASE_URL = "https://hqlink-upd.surge.sh/themes"
 
+private val ASSET_VERSION_PATTERN = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 private val THEME_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,80}")
 private fun isRetiredTheme(id: String): Boolean = id.startsWith("v162", ignoreCase = true)
 internal fun isNativeThemeId(id: String): Boolean = !isRetiredTheme(id) && THEME_ID_PATTERN.matches(id)
@@ -45,7 +52,10 @@ object HqThemeStore {
     private val ui = Handler(Looper.getMainLooper())
 
     fun load(ctx: Context, force: Boolean = false) {
-        if (loading) return
+        if (loading) {
+            if (force) imageRefresh++
+            return
+        }
         val last = lastSuccessfulRefresh
         if (!force && last != null && android.os.SystemClock.elapsedRealtime() - last < 15 * 60_000L) return
         if (force) imageRefresh++
@@ -66,15 +76,16 @@ object HqThemeStore {
                         val o = arr.optJSONObject(i) ?: continue
                         val id = o.optString("id", "")
                         if (!isNativeThemeId(id)) continue
-                        validEntry = true
                         if (!seen.add(id)) continue
+                        validEntry = true
                         val hex = o.optString("accent", "888888").removePrefix("#").padStart(6, '0')
                         val color = try {
                             Color(("FF$hex").toLong(16))
                         } catch (e: Exception) {
                             Color(0xFF888888)
                         }
-                        list.add(HqTheme(id, o.optString("name", id), o.optBoolean("dark", false), color))
+                        val version = o.optString("assetVersion", "").takeIf { ASSET_VERSION_PATTERN.matches(it) }
+                        list.add(HqTheme(id, o.optString("name", id), o.optBoolean("dark", false), color, version))
                     }
                     if (!validEntry) throw Exception("主题清单缺少有效条目")
                     return list
@@ -205,6 +216,7 @@ object HqUpdate {
     const val ST_ERROR = 8
     const val ST_VALIDATING = 9
     const val ST_RESTORING = 10
+    const val ST_RESTORE_ERROR = 11
 
     var stage by mutableStateOf(ST_IDLE)
         private set
@@ -249,34 +261,68 @@ object HqUpdate {
         stage = ST_RESTORING
         message = "正在恢复待安装更新…"
         Thread {
-            var hadRecord = false
+            var invalidCleared = false
+            var failure: String? = null
             val recovered = try {
                 val prefs = app.getSharedPreferences(PENDING_PREFS, Context.MODE_PRIVATE)
                 val name = prefs.getString("name", null)
-                hadRecord = name != null
                 if (name == null) null else {
                     val code = prefs.getLong("code", 0L)
                     val label = prefs.getString("label", null) ?: code.toString()
+                    val issued = prefs.getBoolean("issued", false)
                     val file = Updater.restoreStaged(app, name, code)
-                    Staged(code, label, file, prefs.getBoolean("issued", false))
+                    Staged(code, label, file, issued)
                 }
-            } catch (_: Exception) {
-                runCatching { record(app, null) }
+            } catch (e: Exception) {
+                if (e is Updater.InvalidStagedUpdateException || e is ClassCastException) {
+                    invalidCleared = runCatching { record(app, null) }.getOrDefault(false)
+                    if (!invalidCleared) failure = "无法清除无效的待安装记录，请重试"
+                } else {
+                    // I/O and platform failures do not prove the file is invalid.
+                    failure = "暂时无法恢复待安装包：${e.message ?: "请稍后重试"}"
+                }
                 null
             }
             main.post {
                 if (stage != ST_RESTORING) return@post
                 staged = recovered
-                if (recovered != null) {
-                    newVersion = recovered.label
-                    progress = 1f
-                    stage = ST_READY
-                    message = "已恢复待安装更新，确认后可继续"
-                    // Recovery never launches another activity by itself.
-                } else {
-                    stage = ST_IDLE
-                    message = if (hadRecord) "之前的待安装包不可用，可重新检查" else null
+                when {
+                    recovered != null -> {
+                        newVersion = recovered.label
+                        progress = 1f
+                        stage = ST_READY
+                        message = "已恢复待安装更新，确认后可继续"
+                    }
+                    failure != null -> {
+                        stage = ST_RESTORE_ERROR
+                        message = failure
+                    }
+                    else -> {
+                        stage = ST_IDLE
+                        message = if (invalidCleared) "待安装包已失效，可重新检查更新" else null
+                    }
                 }
+            }
+        }.start()
+    }
+
+    fun retryRestore(ctx: Context) {
+        if (stage != ST_RESTORE_ERROR) return
+        initialized = false
+        restoreOnce(ctx.applicationContext)
+    }
+
+    fun forgetFailedRestore(ctx: Context) {
+        if (stage != ST_RESTORE_ERROR) return
+        val app = ctx.applicationContext
+        stage = ST_RESTORING
+        message = "正在清除待安装记录…"
+        Thread {
+            val cleared = runCatching { record(app, null) }.getOrDefault(false)
+            main.post {
+                if (stage != ST_RESTORING) return@post
+                stage = if (cleared) ST_IDLE else ST_RESTORE_ERROR
+                message = if (cleared) "已放弃恢复，可重新检查" else "未能清除待安装记录，请重试"
             }
         }.start()
     }
@@ -295,7 +341,7 @@ object HqUpdate {
     fun check(ctx: Context) {
         val app = ctx.applicationContext
         restoreOnce(app)
-        if (stage in listOf(ST_CHECKING, ST_DOWNLOADING, ST_VALIDATING, ST_RESTORING) || staged != null) return
+        if (stage in listOf(ST_CHECKING, ST_DOWNLOADING, ST_VALIDATING, ST_RESTORING, ST_RESTORE_ERROR) || staged != null) return
         currentVersion(app)
         stage = ST_CHECKING
         message = "正在检查更新…"
@@ -417,19 +463,33 @@ object HqUpdate {
                 val intent = Updater.prepareInstall(app, selected.file, selected.versionCode)
                 // Persist a conservative lease before starting the external installer.
                 val protected = selected.copy(issued = true)
-                if (!record(app, protected)) throw java.io.IOException("无法保存安装授权记录")
+                if (!selected.issued && !runCatching { record(app, protected) }.getOrDefault(false)) {
+                    main.post {
+                        if (staged !== selected || stage != ST_VALIDATING) return@post
+                        staged = protected
+                        stage = ST_READY
+                        message = "无法保存安装授权记录，未启动安装器"
+                    }
+                    return@Thread
+                }
                 main.post {
                     if (staged !== selected || stage != ST_VALIDATING) return@post
                     staged = protected
-                    if (!resumed) {
-                        stage = ST_READY
-                        message = "校验完成，点「立即安装」继续"
-                    } else if (Updater.launchInstall(app, intent)) {
-                        stage = ST_INSTALLING
-                        message = "已唤起系统安装器，按提示完成安装"
-                    } else {
-                        stage = ST_READY
-                        message = "无法唤起系统安装器，可重试或取消"
+                    when {
+                        !resumed || !Updater.canInstall(app) ->
+                            rollbackUnissued(app, selected, protected, "请在应用前台点「立即安装」继续")
+                        else -> when (Updater.launchInstall(app, intent)) {
+                            Updater.LaunchResult.LAUNCHED -> {
+                                stage = ST_INSTALLING
+                                message = "已唤起系统安装器，按提示完成安装"
+                            }
+                            Updater.LaunchResult.NOT_LAUNCHED ->
+                                rollbackUnissued(app, selected, protected, "系统安装器未启动，可重试或取消")
+                            Updater.LaunchResult.UNCERTAIN -> {
+                                stage = ST_READY
+                                message = "无法确认安装器是否已接收，暂保留安装包"
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -438,6 +498,24 @@ object HqUpdate {
                     stage = ST_READY
                     message = "无法继续安装：${e.message ?: "请重新检查更新"}；可取消后重新检查"
                 }
+            }
+        }.start()
+    }
+
+    private fun rollbackUnissued(app: Context, previous: Staged, protected: Staged, hint: String) {
+        if (previous.issued) {
+            stage = ST_READY
+            message = hint
+            return
+        }
+        // Keep ST_VALIDATING until the rollback is durable, so cancel cannot race it.
+        Thread {
+            val cleared = runCatching { record(app, previous) }.getOrDefault(false)
+            main.post {
+                if (staged !== protected || stage != ST_VALIDATING) return@post
+                if (cleared) staged = previous
+                stage = ST_READY
+                message = if (cleared) hint else "$hint；暂保留安装包"
             }
         }.start()
     }
