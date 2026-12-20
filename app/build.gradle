@@ -48,3 +48,27 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation files('libs/core-3.5.3.jar')
 }
+// Validate the release artifact, not just the source file list.
+def nativeApkCheck = rootProject.layout.projectDirectory.file('tools/check_native_apk.py')
+def releaseApkDir = layout.buildDirectory.dir('outputs/apk/release')
+def verifyNativeRelease = tasks.register('verifyNativeRelease', Exec) {
+    group = 'verification'
+    description = 'Verify the release APK has no WebView or legacy web assets.'
+    dependsOn 'packageRelease'
+    inputs.file(nativeApkCheck)
+    inputs.dir(releaseApkDir)
+    doFirst {
+        def apks = fileTree(releaseApkDir.get().asFile) { include '*.apk' }.files.sort { it.name }
+        if (apks.size() != 1) throw new GradleException('Expected one release APK to verify; clean the release output directory')
+        def python = providers.environmentVariable('HQLINK_PYTHON').getOrElse(
+            System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'python' : 'python3'
+        )
+        commandLine(python, nativeApkCheck.asFile.absolutePath, apks[0].absolutePath)
+    }
+}
+
+tasks.configureEach {
+    if (name == 'assembleRelease') {
+        finalizedBy verifyNativeRelease
+    }
+}

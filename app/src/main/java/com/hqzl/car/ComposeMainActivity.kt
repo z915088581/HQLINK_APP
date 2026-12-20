@@ -32,6 +32,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import kotlin.coroutines.resume
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.horizontalScroll
@@ -158,57 +165,141 @@ fun rememberAsset(path: String): ImageBitmap? {
 private val themeImageHttp by lazy {
     okhttp3.OkHttpClient.Builder()
         .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(22, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 }
 
 /** 默认主题使用包内图片，在线主题使用可恢复缓存。 */
+private data class ThemeImageState(val image: ImageBitmap?, val loading: Boolean)
+
 @Composable
-fun rememberThemeImage(kind: String, id: String): ImageBitmap? {
-    val ctx = LocalContext.current
-    if (!isNativeThemeId(id) || (kind != "bg" && kind != "thumb")) return null
-    if (id == DEFAULT_THEME_ID) return rememberAsset("themes/$kind/$id.jpg")
-    var bmp by remember(kind, id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(kind, id, HqThemeStore.imageRefresh) {
-        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
-                val f = java.io.File(dir, "${kind}_$id.jpg")
-                if (f.isFile) {
-                    BitmapFactory.decodeFile(f.absolutePath)?.let { return@withContext it.asImageBitmap() }
+fun rememberThemeImage(kind: String, id: String): ImageBitmap? = rememberThemeImageState(kind, id).image
+
+@Composable
+private fun rememberThemeImageState(kind: String, id: String): ThemeImageState {
+    val ctx = LocalContext.current.applicationContext
+    if (!isNativeThemeId(id) || (kind != "bg" && kind != "thumb")) return ThemeImageState(null, false)
+    val edge = if (kind == "thumb") {
+        with(LocalDensity.current) { 216.dp.roundToPx() }.coerceIn(216, 640)
+    } else 1280
+    val sourceKey = "$kind/$id"
+    val key = "$sourceKey/$edge"
+    var bmp by remember(key) { mutableStateOf(themeBitmapCache.get(key)) }
+    var loading by remember(key) { mutableStateOf(bmp == null) }
+    LaunchedEffect(key, HqThemeStore.imageRefresh) {
+        if (bmp != null) return@LaunchedEffect
+        loading = true
+        bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            themeBitmapLocks[(sourceKey.hashCode() and Int.MAX_VALUE) % themeBitmapLocks.size].withLock {
+                themeBitmapCache.get(key) ?: themeBitmapBudget.withPermit {
+                    loadThemeBitmap(ctx, kind, id, edge)?.also { themeBitmapCache.put(key, it) }
                 }
-                val req = okhttp3.Request.Builder().url("$THEME_BASE_URL/$kind/$id.jpg").build()
-                val tmp = java.io.File.createTempFile("theme-", ".jpg", dir)
-                try {
-                    themeImageHttp.newCall(req).execute().use { response ->
-                        if (!response.isSuccessful) return@withContext null
-                        val body = response.body ?: return@withContext null
-                        val written = body.byteStream().use { ins ->
-                            tmp.outputStream().use { outs -> ins.copyTo(outs) }
-                        }
-                        val expected = body.contentLength()
-                        if (expected >= 0 && expected != written) return@withContext null
-                    }
-                    val decoded = BitmapFactory.decodeFile(tmp.absolutePath) ?: return@withContext null
-                    // Same-directory rename keeps readers on a complete old or new file.
-                    try {
-                        android.system.Os.rename(tmp.absolutePath, f.absolutePath)
-                    } catch (_: android.system.ErrnoException) {
-                        // Display the decoded image even if storage is temporarily unavailable.
-                    }
-                    decoded.asImageBitmap()
-                } finally {
-                    tmp.delete()
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
             }
         }
-        bmp = res
+        loading = false
     }
-    return bmp
+    return ThemeImageState(remember(bmp) { bmp?.asImageBitmap() }, loading)
+}
+
+private const val MAX_THEME_IMAGE_BYTES = 12L * 1024 * 1024
+private val themeBitmapBudget = kotlinx.coroutines.sync.Semaphore(2)
+private val themeBitmapLocks = Array(32) { kotlinx.coroutines.sync.Mutex() }
+private val themeBitmapCache = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+}
+
+private fun decodeThemeBitmap(targetEdge: Int, open: () -> java.io.InputStream): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    open().use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val edge = maxOf(bounds.outWidth, bounds.outHeight)
+    var factor = 1
+    // Pick a power of two at or above display size where feasible; still bound oversized inputs.
+    while (edge.toLong() / (factor * 2L) >= targetEdge) factor *= 2
+    val maxDecodedEdge = if (targetEdge <= 640) 640 else 1280
+    while (edge.toLong() / factor > maxDecodedEdge) factor *= 2
+    val options = BitmapFactory.Options().apply {
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+        inSampleSize = factor
+    }
+    return open().use { BitmapFactory.decodeStream(it, null, options) }
+}
+
+private suspend fun loadThemeBitmap(ctx: android.content.Context, kind: String, id: String, edge: Int): Bitmap? {
+    return try {
+        if (id == DEFAULT_THEME_ID) return decodeThemeBitmap(edge) { ctx.assets.open("themes/$kind/$id.jpg") }
+        val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
+        val file = java.io.File(dir, "${kind}_$id.jpg")
+        if (file.isFile && file.length() in 1..MAX_THEME_IMAGE_BYTES) {
+            decodeThemeBitmap(edge) { file.inputStream() }?.let { return it }
+        }
+        val req = okhttp3.Request.Builder().url("$THEME_BASE_URL/$kind/$id.jpg").build()
+        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val call = themeImageHttp.newCall(req)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val decoded = try {
+                        response.use {
+                            if (!continuation.isActive || !it.isSuccessful) null
+                            else readThemeBitmapResponse(it, file, edge) { continuation.isActive }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (continuation.isActive) continuation.resume(decoded)
+                }
+            })
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun readThemeBitmapResponse(
+    response: okhttp3.Response,
+    file: java.io.File,
+    edge: Int,
+    active: () -> Boolean,
+): Bitmap? {
+    val body = response.body ?: return null
+    val expected = body.contentLength()
+    if (expected > MAX_THEME_IMAGE_BYTES) return null
+    val tmp = java.io.File.createTempFile("theme-", ".jpg", file.parentFile)
+    try {
+        var written = 0L
+        body.byteStream().use { ins ->
+            tmp.outputStream().use { outs ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    if (!active()) return null
+                    val size = ins.read(buffer)
+                    if (size < 0) break
+                    written += size
+                    if (written > MAX_THEME_IMAGE_BYTES) return null
+                    outs.write(buffer, 0, size)
+                }
+            }
+        }
+        if (!active() || (expected >= 0 && expected != written)) return null
+        val decoded = decodeThemeBitmap(edge) { tmp.inputStream() } ?: return null
+        if (!active()) return null
+        try {
+            android.system.Os.rename(tmp.absolutePath, file.absolutePath)
+        } catch (_: android.system.ErrnoException) {
+            // Still display the decoded image if storage is temporarily unavailable.
+        }
+        return decoded
+    } finally {
+        tmp.delete()
+    }
 }
 
 @Composable
@@ -1064,6 +1155,10 @@ fun DarkRow(label: String, value: String = "", onClick: (() -> Unit)? = null) {
 /* ================= 二级页面 ================= */
 @Composable
 fun SubScreen(key: String, onBack: () -> Unit) {
+    if (key == "themes") {
+        ThemeStoreBody(onBack)
+        return
+    }
     val titles = mapOf(
         "drive" to "驾驶数据", "allctrl" to "全部控制", "archive" to "车辆档案", "plan" to "保养计划",
         "records" to "服务记录", "rights" to "服务权益", "store" to "附近门店", "feedback" to "在线反馈",
@@ -1094,7 +1189,6 @@ fun SubScreen(key: String, onBack: () -> Unit) {
             "privacy" -> PrivacyBody()
             "about" -> AboutBody()
             "login" -> LoginBody(onBack)
-            "themes" -> ThemeStoreBody()
             "profile" -> ProfileBody()
             "sync" -> SyncBody()
         }
@@ -1410,7 +1504,7 @@ fun AboutBody() {
                     HqUpdate.ST_LATEST -> "已是最新"
                     HqUpdate.ST_AVAILABLE -> "发现 v${HqUpdate.newVersion ?: ""}"
                     HqUpdate.ST_DOWNLOADING -> "下载中 ${(HqUpdate.progress * 100).toInt()}%"
-                    HqUpdate.ST_VALIDATING -> "校验安装包"
+                    HqUpdate.ST_VALIDATING, HqUpdate.ST_RESTORING -> "处理更新"
                     HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> "待安装"
                     HqUpdate.ST_ERROR -> "失败 · 点击重试"
                     else -> "点击检查"
@@ -1471,8 +1565,8 @@ fun AboutBody() {
                 }
             }
         }
-        HqUpdate.ST_VALIDATING -> {
-            Text("正在校验安装包…", color = Ink2, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
+        HqUpdate.ST_VALIDATING, HqUpdate.ST_RESTORING -> {
+            Text(HqUpdate.message ?: "正在处理更新…", color = Ink2, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
         }
         HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> {
             CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -1493,7 +1587,7 @@ fun AboutBody() {
             if (stage != HqUpdate.ST_INSTALLING) {
                 GoldBtn(if (stage == HqUpdate.ST_NEED_PERM) "去授权并继续安装" else "立即安装") { HqUpdate.install(ctx) }
             }
-            GhostBtn("取消本次安装") { HqUpdate.cancelInstall() }
+            GhostBtn("取消本次安装") { HqUpdate.cancelInstall(ctx) }
         }
         HqUpdate.ST_ERROR -> {
             CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -1519,104 +1613,117 @@ fun AboutBody() {
 }
 
 @Composable
-fun ThemeStoreBody() {
+fun ThemeStoreBody(onBack: () -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { HqThemeStore.load(ctx) }
     val cur = HqThemeState.current
     val list = HqThemeStore.themes
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("共 ${list.size} 套主题", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.weight(1f))
-            Text("当前：${cur.name}", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            when {
-                HqThemeStore.loading && !HqThemeStore.loaded -> "正在从云端获取主题列表…"
-                HqThemeStore.error != null -> "云端加载失败：${HqThemeStore.error} · 点击重试"
-                else -> "按风格横向分类 · 点击标签切换 · 点击主题立即应用"
-            },
-            color = if (HqThemeStore.error != null) Color(0xFFE5484D) else Ink3,
-            fontSize = 11.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 24.dp).thTap { HqThemeStore.load(ctx, true) }
-        )
-        var cat by remember { mutableStateOf("all") }
-        val defs = listOf(
-            "all" to "全部", "sky" to "天空", "obsidian" to "曜石",
-            "magazine" to "杂志", "swiss" to "瑞士", "neon" to "霓虹", "hall" to "展厅"
-        )
-        val counts = defs.associate { (k, _) -> k to (if (k == "all") list.size else list.count { themeStyleOf(it) == k }) }
-        val shown = if (cat == "all") list else list.filter { themeStyleOf(it) == cat }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            defs.forEach { (k, label) ->
-                val n = counts[k] ?: 0
-                if (k == "all" || n > 0) {
-                    val sel = cat == k
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(if (sel) Gold else Card)
-                            .border(1.dp, if (sel) Gold else CardLine, RoundedCornerShape(50))
-                            .thTap { cat = k }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(label, color = if (sel) Color(0xFF17181E) else Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(5.dp))
-                        Text("$n", color = if (sel) Color(0x9917181E) else Ink3, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    var cat by remember { mutableStateOf("all") }
+    val defs = listOf(
+        "all" to "全部", "sky" to "天空", "obsidian" to "曜石",
+        "magazine" to "杂志", "swiss" to "瑞士", "neon" to "霓虹", "hall" to "展厅"
+    )
+    val counts = defs.associate { (k, _) -> k to (if (k == "all") list.size else list.count { themeStyleOf(it) == k }) }
+    val shown = if (cat == "all") list else list.filter { themeStyleOf(it) == cat }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 50.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "theme-store-header", span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RoundIcon(Icons.Default.ArrowBack, Ink, onBack)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text("主题商店", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp)
+                        Spacer(Modifier.height(3.dp))
+                        GoldRule()
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("共 ${list.size} 套主题", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text("当前：${cur.name}", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when {
+                        HqThemeStore.loading && !HqThemeStore.loaded -> "正在从云端获取主题列表…"
+                        HqThemeStore.error != null -> "云端加载失败：${HqThemeStore.error} · 点击重试"
+                        else -> "按风格横向分类 · 点击标签切换 · 点击主题立即应用"
+                    },
+                    color = if (HqThemeStore.error != null) Color(0xFFE5484D) else Ink3,
+                    fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.thTap { HqThemeStore.load(ctx, true) }
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    defs.forEach { (k, label) ->
+                        val n = counts[k] ?: 0
+                        if (k == "all" || n > 0) {
+                            val sel = cat == k
+                            Row(
+                                Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (sel) Gold else Card)
+                                    .border(1.dp, if (sel) Gold else CardLine, RoundedCornerShape(50))
+                                    .thTap { cat = k }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(label, color = if (sel) Color(0xFF17181E) else Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(5.dp))
+                                Text("$n", color = if (sel) Color(0x9917181E) else Ink3, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
             }
         }
-        Spacer(Modifier.height(14.dp))
-        StoreGrid(shown, cur) { HqThemeState.apply(ctx, it) }
+        items(shown, key = { "theme:" + it.id }) { t ->
+            Box {
+            val on = t.id == cur.id
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Card)
+                    .border(if (on) 2.dp else 1.dp, if (on) Gold else CardLine, RoundedCornerShape(18.dp))
+                    .thTap { HqThemeState.apply(ctx, t) }
+            ) {
+                val preview = rememberThemeImageState("thumb", t.id)
+                Box(Modifier.fillMaxWidth().height(216.dp).background(Chip)) {
+                    if (preview.image != null) Image(preview.image, t.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(if (preview.loading) "图片加载中…" else "暂无预览", color = Ink3, fontSize = 11.sp)
+                    }
+                    if (on) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd).padding(8.dp)
+                                .clip(RoundedCornerShape(50)).background(Gold)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) { Text("使用中", color = Color(0xFF17181E), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    }
+                }
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(12.dp).background(t.accent, CircleShape))
+                    Spacer(Modifier.width(8.dp))
+                    Text(t.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(themeStyleName(t) + " · " + if (t.dark) "深色" else "浅色", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            }
+        }
     }
 }
 
-@Composable
-private fun StoreGrid(items: List<HqTheme>, cur: HqTheme, onPick: (HqTheme) -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
-        items.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { t ->
-                    val on = t.id == cur.id
-                    Column(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Card)
-                            .border(if (on) 2.dp else 1.dp, if (on) Gold else CardLine, RoundedCornerShape(18.dp))
-                            .thTap { onPick(t) }
-                    ) {
-                        val img = rememberThemeImage("thumb", t.id)
-                        Box(Modifier.fillMaxWidth().height(216.dp).background(Chip)) {
-                            if (img != null) Image(img, t.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("云端加载中…", color = Ink3, fontSize = 11.sp) }
-                            if (on) {
-                                Box(
-                                    Modifier.align(Alignment.TopEnd).padding(8.dp)
-                                        .clip(RoundedCornerShape(50)).background(Gold)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) { Text("使用中", color = Color(0xFF17181E), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                            }
-                        }
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(12.dp).background(t.accent, CircleShape))
-                            Spacer(Modifier.width(8.dp))
-                            Text(t.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text(themeStyleName(t) + " · " + if (t.dark) "深色" else "浅色", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(12.dp))
-        }
-    }
-}
 @Composable
 fun EditBox(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
     Box(modifier.height(50.dp).clip(RoundedCornerShape(14.dp)).background(Chip).border(1.dp, CardLine, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {

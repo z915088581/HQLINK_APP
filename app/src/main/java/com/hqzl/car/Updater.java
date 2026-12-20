@@ -37,6 +37,9 @@ public class Updater {
     public static final String MANIFEST_URL = "https://hqlink-upd.surge.sh/update.json";
 
     private static final ReentrantLock STAGING = new ReentrantLock();
+    private static final long MAX_APK_BYTES = 128L << 20;
+    private static final long MAX_STAGE_BYTES = 384L << 20;
+    private static final long FREE_SPACE_RESERVE = 16L << 20;
     public interface ProgressCb {
         void onProgress(long got, long total);
     }
@@ -69,13 +72,16 @@ public class Updater {
         try {
             int code = conn.getResponseCode();
             if (code != 200) throw new Exception("HTTP " + code);
-            InputStream in = conn.getInputStream();
-            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-            in.close();
-            return new String(bo.toByteArray(), "UTF-8");
+            try (InputStream in = conn.getInputStream()) {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (bo.size() + n > 1024 * 1024) throw new IOException("更新清单过大");
+                    bo.write(buf, 0, n);
+                }
+                return bo.toString("UTF-8");
+            }
         } finally {
             conn.disconnect();
         }
@@ -123,11 +129,13 @@ public class Updater {
         File tmp = null;
         try {
             File dir = ApkProvider.directory(c);
+            long limit = availableDownloadBudget(dir);
             File out = new File(dir, "update-" + expectedVersion + "-" + UUID.randomUUID() + ".apk");
             tmp = File.createTempFile("download-", ".apk", dir);
             OkHttpClient cli = new OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
+                    .callTimeout(5, TimeUnit.MINUTES)
                     .followRedirects(true)
                     .followSslRedirects(false)
                     .build();
@@ -137,12 +145,14 @@ public class Updater {
                 ResponseBody body = resp.body();
                 if (body == null) throw new Exception("服务器返回为空");
                 long total = body.contentLength();
+                if (total > limit) throw new IOException("更新包超过大小限制或缓存剩余容量");
                 long lastPct = -1;
                 try (InputStream in = body.byteStream(); FileOutputStream fo = new FileOutputStream(tmp)) {
                     byte[] buf = new byte[16384];
                     long got = 0;
                     int n;
-                    while ((n = in.read(buf)) > 0) {
+                    while ((n = in.read(buf)) != -1) {
+                        if (got > limit - n) throw new IOException("更新包超过大小限制或缓存剩余容量");
                         fo.write(buf, 0, n);
                         got += n;
                         if (pcb != null && total > 0) {
@@ -159,7 +169,6 @@ public class Updater {
                 validateUpdate(c, tmp, expectedVersion);
                 // Same-directory rename is atomic; never unlink the previous package first.
                 Os.rename(tmp.getAbsolutePath(), out.getAbsolutePath());
-                pruneOldPackages(dir, out);
                 return out;
             }
         } finally {
@@ -193,6 +202,11 @@ public class Updater {
         PackageInfo candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
         if (candidate == null || !c.getPackageName().equals(candidate.packageName)) {
             throw new IOException("安装包无效或应用不匹配");
+        }
+        if (candidate.applicationInfo == null) throw new IOException("安装包缺少应用信息");
+        if (candidate.applicationInfo.minSdkVersion > Build.VERSION.SDK_INT) {
+            throw new IOException("此更新包要求 Android API " + candidate.applicationInfo.minSdkVersion
+                    + "，当前为 API " + Build.VERSION.SDK_INT);
         }
         long version = versionCode(candidate);
         if (version <= versionCode(installed) || (expectedVersion > 0 && version != expectedVersion)) {
@@ -235,25 +249,58 @@ public class Updater {
         }
     }
 
-    private static void pruneOldPackages(File dir, File keep) {
-        File[] files = dir.listFiles();
-        if (files == null) return;
-        long cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7);
-        for (File entry : files) {
-            if (!entry.equals(keep) && ApkProvider.isPackageName(entry.getName()) && entry.lastModified() < cutoff) {
-                entry.delete();
-            }
+    /** 调用方已持 STAGING 锁，旧的临时下载不可能仍在写入。 */
+    private static long availableDownloadBudget(File dir) throws IOException {
+        File[] entries = dir.listFiles();
+        if (entries == null) throw new IOException("无法读取更新缓存");
+        long budget = MAX_STAGE_BYTES;
+        long expiry = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(7);
+        for (File entry : entries) {
+            if (!entry.isFile()) continue;
+            String name = entry.getName();
+            boolean temporary = name.startsWith("download-") && name.endsWith(".apk");
+            if ((temporary || (ApkProvider.isPackageName(name) && entry.lastModified() < expiry))
+                    && entry.delete()) continue;
+            budget -= Math.min(budget, entry.length());
         }
+        long limit = Math.min(MAX_APK_BYTES, Math.min(budget, dir.getUsableSpace() - FREE_SPACE_RESERVE));
+        if (limit <= 0) throw new IOException("更新缓存已满或设备存储空间不足");
+        return limit;
     }
 
-    /** 后台校验固定的暂存版本，安装器只读取该文件对应的 URI。 */
-    public static Intent prepareInstall(Context c, File apk, long expectedVersion) throws Exception {
-        if (expectedVersion <= 0 || apk == null || !apk.isFile()
-                || !ApkProvider.isPackageName(apk.getName())
+    private static File checkedStagedFile(Context c, File apk) throws IOException {
+        if (apk == null || !apk.isFile() || !ApkProvider.isPackageName(apk.getName())
                 || !ApkProvider.directory(c).getCanonicalFile().equals(apk.getCanonicalFile().getParentFile())) {
             throw new IOException("更新包不可用，请重新下载");
         }
+        return apk;
+    }
+
+    /** 恢复前在后台重新核对；不启动安装器。 */
+    public static File restoreStaged(Context c, String name, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0 || !ApkProvider.isPackageName(name)) throw new IOException("更新记录无效");
+        File apk = checkedStagedFile(c, new File(ApkProvider.directory(c), name));
         validateUpdate(c, apk, expectedVersion);
+        return apk;
+    }
+
+    /** 只允许清理调用方确认从未授权给系统安装器的文件。 */
+    public static void discardUnissued(Context c, File apk) {
+        if (!STAGING.tryLock()) return;
+        try {
+            checkedStagedFile(c, apk).delete();
+        } catch (IOException ignored) {
+        } finally {
+            STAGING.unlock();
+        }
+    }
+
+    /** 后台校验固定版本；刷新保留期，避免本轮授权的 APK 被常规清理。 */
+    public static Intent prepareInstall(Context c, File apk, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0) throw new IOException("更新版本号无效");
+        checkedStagedFile(c, apk);
+        validateUpdate(c, apk, expectedVersion);
+        if (!apk.setLastModified(System.currentTimeMillis())) throw new IOException("无法保留当前更新包");
         Uri u = new Uri.Builder().scheme("content").authority(ApkProvider.AUTHORITY)
                 .appendPath(apk.getName()).build();
         Intent i = new Intent(Intent.ACTION_VIEW);
