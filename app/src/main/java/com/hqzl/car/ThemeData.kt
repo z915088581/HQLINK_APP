@@ -29,6 +29,9 @@ val localThemes: List<HqTheme> = listOf(
 const val THEME_MANIFEST_URL = "https://hqlink-upd.surge.sh/themes/themes.json"
 const val THEME_BASE_URL = "https://hqlink-upd.surge.sh/themes"
 
+private val THEME_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,80}")
+internal fun isThemeAssetId(id: String): Boolean = THEME_ID_PATTERN.matches(id)
+
 /** 主题商店数据源：经典版本地常驻 + 其他主题云端清单（带本地缓存，离线可用上次缓存） */
 object HqThemeStore {
     var themes by mutableStateOf(localThemes)
@@ -51,52 +54,68 @@ object HqThemeStore {
         Thread {
             try {
                 val cacheDir = File(app.filesDir, "theme_cache").apply { mkdirs() }
-                val manifestFile = File(cacheDir, "themes.json")
-                var txt: String? = null
-                try {
-                    val c = URL(THEME_MANIFEST_URL).openConnection() as HttpURLConnection
-                    c.connectTimeout = 8000
-                    c.readTimeout = 10000
-                    c.setRequestProperty("Accept", "application/json")
-                    if (c.responseCode in 200..299) {
-                        txt = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        try {
-                            manifestFile.writeText(txt, Charsets.UTF_8)
-                        } catch (ignored: Exception) {
+                val manifestFile = android.util.AtomicFile(File(cacheDir, "themes.json"))
+                fun parse(txt: String): ArrayList<HqTheme> {
+                    val arr = JSONObject(txt).optJSONArray("themes") ?: throw Exception("主题清单格式错误")
+                    val list = ArrayList<HqTheme>()
+                    val seen = HashSet<String>()
+                    // 经典版永远排在最前且来自本地
+                    for (t in localThemes) {
+                        list.add(t)
+                        seen.add(t.id)
+                    }
+                    var validEntry = false
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("id", "")
+                        if (!isThemeAssetId(id)) continue
+                        validEntry = true
+                        if (!seen.add(id)) continue
+                        val hex = o.optString("accent", "888888").removePrefix("#").padStart(6, '0')
+                        val color = try {
+                            Color(("FF$hex").toLong(16))
+                        } catch (e: Exception) {
+                            Color(0xFF888888)
                         }
+                        list.add(HqTheme(id, o.optString("name", id), o.optBoolean("dark", false), color))
                     }
-                    c.disconnect()
-                } catch (e: Exception) {
-                    txt = null
+                    if (!validEntry) throw Exception("主题清单缺少有效条目")
+                    return list
                 }
-                if (txt == null && manifestFile.exists()) {
-                    txt = try {
-                        manifestFile.readText(Charsets.UTF_8)
-                    } catch (e: Exception) {
-                        null
+                val freshText = try {
+                    val c = URL(THEME_MANIFEST_URL).openConnection() as HttpURLConnection
+                    try {
+                        c.connectTimeout = 8000
+                        c.readTimeout = 10000
+                        c.setRequestProperty("Accept", "application/json")
+                        if (c.responseCode in 200..299) {
+                            c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        } else null
+                    } finally {
+                        c.disconnect()
+                    }
+                } catch (_: java.io.IOException) {
+                    null
+                }
+                val fresh = freshText?.let { runCatching { parse(it) }.getOrNull() }
+                if (freshText != null && fresh != null) {
+                    try {
+                        val out = manifestFile.startWrite()
+                        try {
+                            out.write(freshText.toByteArray(Charsets.UTF_8))
+                            manifestFile.finishWrite(out)
+                        } catch (e: Exception) {
+                            manifestFile.failWrite(out)
+                            throw e
+                        }
+                    } catch (_: Exception) {
+                        // A usable network response can still be displayed if caching fails.
                     }
                 }
-                if (txt == null) throw Exception("无法连接主题云端，请检查网络")
-                val arr = JSONObject(txt).optJSONArray("themes") ?: throw Exception("主题清单格式错误")
-                val list = ArrayList<HqTheme>()
-                val seen = HashSet<String>()
-                // 经典版永远排在最前且来自本地
-                for (t in localThemes) {
-                    list.add(t)
-                    seen.add(t.id)
-                }
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id", "")
-                    if (id.isEmpty() || seen.contains(id)) continue
-                    seen.add(id)
-                    val hex = o.optString("accent", "888888").removePrefix("#").padStart(6, '0')
-                    val color = try {
-                        Color(("FF$hex").toLong(16))
-                    } catch (e: Exception) {
-                        Color(0xFF888888)
-                    }
-                    list.add(HqTheme(id, o.optString("name", id), o.optBoolean("dark", false), color))
+                val list = fresh ?: try {
+                    parse(manifestFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() })
+                } catch (_: Exception) {
+                    throw Exception("无法加载主题清单，请检查网络后重试")
                 }
                 themes = list
                 loaded = true

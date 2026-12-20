@@ -97,20 +97,22 @@ const val THEME_MANIFEST_URL = "https://你的域名/themes/themes.json"
 const val THEME_BASE_URL = "https://你的域名/themes"
 ```
 
-应用内在线更新地址同样可改：`Updater.java` 的 `MANIFEST_URL`，清单格式见 `cloud/update.json.example`。
+应用内在线更新地址同样可改：`Updater.java` 的 `MANIFEST_URL`，清单格式见 `cloud/update.json.example`。APK 下载地址必须使用 HTTPS；包名、版本号和当前安装的签名均需匹配更新要求。用调试签名安装的副本不能覆盖安装不同签名的正式包。
 
 > 说明：`cloud/themes/` 下的背景与缩略图仅作为界面演示/学习素材，版权归原权利人所有，不在 MIT 协议覆盖范围内（见 `NOTICE`）。
 
 ## 构建
 
-环境要求：Android Studio / JDK 17 / Gradle 8.7+ / Android SDK 35。
+环境要求：Android Studio / JDK 17 / Android SDK 35（含 Build Tools 35.0.0）。仓库的 Gradle Wrapper 固定为 8.9。
 
 ```bash
 # 1. 在 local.properties 配置 Android SDK 路径（本地文件，不入库）
 # sdk.dir=/path/to/Android/Sdk
 
 # 2. 构建（release 默认未签名，可直接用 debug 构建；签名请配置自己的 keystore）
-gradle -p HongqiLINK-open assembleDebug
+./gradlew :app:assembleDebug
+# Windows: gradlew.bat :app:assembleDebug
+# 静态检查报告：./gradlew :app:lintDebug
 ```
 
 生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。

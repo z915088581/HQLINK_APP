@@ -174,10 +174,18 @@ fun rememberAsset(path: String): ImageBitmap? {
     }
 }
 
+private val themeImageHttp by lazy {
+    okhttp3.OkHttpClient.Builder()
+        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+}
+
 /** 主题图片：经典 v162 走包内本地 assets；其余主题走云端下载 + 本地缓存 */
 @Composable
 fun rememberThemeImage(kind: String, id: String): ImageBitmap? {
     val ctx = LocalContext.current
+    if (!isThemeAssetId(id) || (kind != "bg" && kind != "thumb")) return null
     if (id.startsWith("v162")) return rememberAsset("themes/$kind/$id.jpg")
     var bmp by remember(kind, id) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(kind, id) {
@@ -185,19 +193,34 @@ fun rememberThemeImage(kind: String, id: String): ImageBitmap? {
             try {
                 val dir = java.io.File(ctx.filesDir, "theme_cache").apply { mkdirs() }
                 val f = java.io.File(dir, "${kind}_$id.jpg")
-                if (!f.exists() || f.length() < 200) {
-                    val client = okhttp3.OkHttpClient.Builder()
-                        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                        .build()
-                    val req = okhttp3.Request.Builder().url("$THEME_BASE_URL/$kind/$id.jpg").build()
-                    client.newCall(req).execute().use { r ->
-                        if (r.isSuccessful) {
-                            r.body?.byteStream()?.use { ins -> f.outputStream().use { outs -> ins.copyTo(outs) } }
-                        }
-                    }
+                if (f.isFile) {
+                    BitmapFactory.decodeFile(f.absolutePath)?.let { return@withContext it.asImageBitmap() }
                 }
-                if (f.exists() && f.length() > 200) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+                val req = okhttp3.Request.Builder().url("$THEME_BASE_URL/$kind/$id.jpg").build()
+                val tmp = java.io.File.createTempFile("theme-", ".jpg", dir)
+                try {
+                    themeImageHttp.newCall(req).execute().use { response ->
+                        if (!response.isSuccessful) return@withContext null
+                        val body = response.body ?: return@withContext null
+                        val written = body.byteStream().use { ins ->
+                            tmp.outputStream().use { outs -> ins.copyTo(outs) }
+                        }
+                        val expected = body.contentLength()
+                        if (expected >= 0 && expected != written) return@withContext null
+                    }
+                    val decoded = BitmapFactory.decodeFile(tmp.absolutePath) ?: return@withContext null
+                    // Same-directory rename keeps readers on a complete old or new file.
+                    try {
+                        android.system.Os.rename(tmp.absolutePath, f.absolutePath)
+                    } catch (_: android.system.ErrnoException) {
+                        // Display the decoded image even if storage is temporarily unavailable.
+                    }
+                    decoded.asImageBitmap()
+                } finally {
+                    tmp.delete()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }
@@ -384,7 +407,15 @@ fun ClassicWeb(onThemes: () -> Unit = {}) {
         }
     }
     Box(Modifier.fillMaxSize().background(Color(0xFFEDF1F8))) {
-        androidx.compose.ui.viewinterop.AndroidView(factory = { wv }, modifier = Modifier.fillMaxSize())
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { wv },
+            modifier = Modifier.fillMaxSize(),
+            onReset = null,
+            onRelease = { view ->
+                view.stopLoading()
+                view.destroy()
+            },
+        )
         // 换主题入口（悬浮小钮）
         Box(
             Modifier.align(Alignment.CenterEnd).padding(end = 4.dp)
