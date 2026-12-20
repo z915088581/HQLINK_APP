@@ -93,8 +93,15 @@ public class Api {
     }
 
     public static String pin(Context c) {
-        String p = prefs(c).getString("pin", "989608");
-        return p == null ? "" : p;
+        String p = prefs(c).getString("pin", "");
+        if (p == null) return "";
+        p = p.trim();
+        // 旧版本曾把 989608 当默认值写入，这不是官方安全码；遇到就清掉，要求重新填写
+        if ("989608".equals(p)) {
+            prefs(c).edit().remove("pin").apply();
+            return "";
+        }
+        return p;
     }
 
     public static void setPin(Context c, String p) {
@@ -397,9 +404,8 @@ public class Api {
         String kid = prefs(c).getString("kcId", "");
         if (kid == null) kid = "";
         if (kid.isEmpty()) {
-            String ph = prefs(c).getString("phone", "");
-            String aid = prefs(c).getString("aid", "");
-            if (false) { /* 开源版已移除个人账号兼容补偿 */ }
+
+
         }
         return kid;
     }
@@ -641,6 +647,92 @@ public class Api {
         return "";
     }
 
+    /** 从官方当前账号车辆列表解析并保存真实 VIN（修复同步码换车后仍用默认旧 VIN 导致「VIN码错误」）。 */
+    public static void resolveVin(Context c, Cb cb) {
+        try {
+            final String kid = kcId(c);
+            JSONObject body = new JSONObject();
+            body.put("current", "1");
+            body.put("pageSize", "10000");
+            body.put("aid", kid);
+            hqRequest(c, "POST", "/carcenter/internalVehicleList", body.toString(), resp -> {
+                Result out = new Result();
+                out.code = resp.code; out.body = resp.body; out.ok = resp.ok; out.error = resp.error;
+                String found = "";
+                if (resp.ok && resp.body != null) {
+                    try {
+                        JSONObject o = new JSONObject(resp.body);
+                        JSONObject d = o.optJSONObject("data");
+                        org.json.JSONArray recs = d != null ? d.optJSONArray("records") : null;
+                        if (recs != null) {
+                            for (int i = 0; i < recs.length(); i++) {
+                                JSONObject rec = recs.optJSONObject(i);
+                                if (rec == null) continue;
+                                String v = rec.optString("vin", "").trim();
+                                if (v.length() != 17) continue;
+                                boolean cur = rec.optInt("current", 0) == 1 || rec.optBoolean("isCurrent", false) || rec.optBoolean("defaultFlag", false);
+                                if (cur) { found = v; break; }
+                                if (found.isEmpty()) found = v;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (!found.isEmpty()) { setVin(c, found); out.ok = true; out.error = null; } else { out.ok = false; }
+                cb.onResult(out);
+            });
+        } catch (Exception e) {
+            Result r = new Result(); r.ok = false; r.error = e.toString(); cb.onResult(r);
+        }
+    }
+
+    // ---------- 官方安全码（短信验证码 + resetPinCode） ----------
+    public static void resetPinSendCode(Context c, Cb cb) {
+        new Thread(() -> {
+            Result r = new Result();
+            try {
+                ensureClock(c);
+                r = doResetPinSendCode(c);
+                if (!r.ok && r.body != null && r.body.contains("非法请求拦截")) {
+                    forceCalibrateClock(c);
+                    r = doResetPinSendCode(c);
+                }
+            } catch (Exception e) { r.error = e.toString(); }
+            cb.onResult(r);
+        }).start();
+    }
+    private static Result doResetPinSendCode(Context c) throws Exception {
+        String ph = prefs(c).getString("phone", "").replaceAll("\\D", "");
+        String url = HOST + "/user/verifyCode/getVerifyCode?ruleFlag=defaultRule&useFlag=carOwner_app_resetPinCode&mobile=" + URLEncoder.encode(ph, "UTF-8");
+        Request req = headers(c, url).addHeader("Content-Type", "*/*").get().build();
+        try (Response resp = client(c).newCall(req).execute()) {
+            return parse(resp);
+        }
+    }
+    public static void resetPin(Context c, String code, String pin, Cb cb) {
+        new Thread(() -> {
+            Result r = new Result();
+            try {
+                ensureClock(c);
+                okhttp3.FormBody fb = new okhttp3.FormBody.Builder()
+                        .add("verifyCode", aesEnc(code))
+                        .add("ruleFlag", "defaultRule")
+                        .add("useFlag", "carOwner_app_resetPinCode")
+                        .add("pinCode", encPin(pin))
+                        .add("vin", vin(c))
+                        .add("dealType", "encrypt")
+                        .add("version", "1")
+                        .build();
+                Request req = headers(c, HOST + "/vehicle-customer/vehicleAccRel/resetPinCode").post(fb).build();
+                try (Response resp = client(c).newCall(req).execute()) {
+                    r = parse(resp);
+                    if (r.body != null && (r.body.contains("SUCCEED") || r.body.contains("\"statusCode\":\"0\""))) r.ok = true;
+                    if (r.body != null && r.body.contains("FAILED")) r.ok = false;
+                }
+            } catch (Exception e) { r.error = e.toString(); }
+            cb.onResult(r);
+        }).start();
+    }
+
     // ---------- 业务接口 ----------
 
     public static void snapshot(Context c, Cb cb) {
@@ -704,7 +796,24 @@ public class Api {
         try {
             String url = HOST + "/fusionLayer/ownership/queryDefaultVinByUserId?aid=" + aid(c) + "&token=" + token(c);
             Request req = headers(c, url).addHeader("Content-Type", "application/json").get().build();
-            exec(c, req, cb);
+            exec(c, req, r -> {
+                if (r.ok && r.body != null) {
+                    try {
+                        JSONObject o = new JSONObject(r.body);
+                        JSONObject d = o.optJSONObject("data");
+                        org.json.JSONArray vo = d != null ? d.optJSONArray("vehicleInfoVO") : null;
+                        if (vo != null) {
+                            for (int i = 0; i < vo.length(); i++) {
+                                JSONObject item = vo.optJSONObject(i);
+                                JSONObject vi = item != null ? item.optJSONObject("vehicleInfo") : null;
+                                String v = vi != null ? vi.optString("vin", "").trim() : "";
+                                if (v.length() == 17) { setVin(c, v); break; }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+                cb.onResult(r);
+            });
         } catch (Exception e) {
             Result r = new Result();
             r.error = e.toString();

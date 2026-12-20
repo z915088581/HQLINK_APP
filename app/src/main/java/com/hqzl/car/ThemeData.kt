@@ -1,0 +1,429 @@
+package com.hqzl.car
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class HqTheme(val id: String, val name: String, val dark: Boolean, val accent: Color)
+
+/** 0.0.0.163 经典版（v162）主题：界面由包内本地 classic 资源承载，常驻本地，不依赖网络 */
+val localThemes: List<HqTheme> = listOf(
+    HqTheme("v162_home", "经典 v162·首页", false, Color(0xFFE56264)),
+    HqTheme("v162_home2", "经典 v162·数据", false, Color(0xFFE44F4D)),
+    HqTheme("v162_service", "经典 v162·服务", false, Color(0xFFCDA191)),
+    HqTheme("v162_mine", "经典 v162·我的", false, Color(0xFFEB7876)),
+)
+
+const val THEME_MANIFEST_URL = "https://hqlink-upd.surge.sh/themes/themes.json"
+const val THEME_BASE_URL = "https://hqlink-upd.surge.sh/themes"
+
+/** 主题商店数据源：经典版本地常驻 + 其他主题云端清单（带本地缓存，离线可用上次缓存） */
+object HqThemeStore {
+    var themes by mutableStateOf(localThemes)
+        private set
+    var loaded by mutableStateOf(false)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    private var started = false
+
+    fun load(ctx: Context, force: Boolean = false) {
+        if (loading) return
+        if (started && loaded && !force) return
+        started = true
+        loading = true
+        error = null
+        val app = ctx.applicationContext
+        Thread {
+            try {
+                val cacheDir = File(app.filesDir, "theme_cache").apply { mkdirs() }
+                val manifestFile = File(cacheDir, "themes.json")
+                var txt: String? = null
+                try {
+                    val c = URL(THEME_MANIFEST_URL).openConnection() as HttpURLConnection
+                    c.connectTimeout = 8000
+                    c.readTimeout = 10000
+                    c.setRequestProperty("Accept", "application/json")
+                    if (c.responseCode in 200..299) {
+                        txt = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        try {
+                            manifestFile.writeText(txt, Charsets.UTF_8)
+                        } catch (ignored: Exception) {
+                        }
+                    }
+                    c.disconnect()
+                } catch (e: Exception) {
+                    txt = null
+                }
+                if (txt == null && manifestFile.exists()) {
+                    txt = try {
+                        manifestFile.readText(Charsets.UTF_8)
+                    } catch (e: Exception) {
+                        null
+                    }
+                }
+                if (txt == null) throw Exception("无法连接主题云端，请检查网络")
+                val arr = JSONObject(txt).optJSONArray("themes") ?: throw Exception("主题清单格式错误")
+                val list = ArrayList<HqTheme>()
+                val seen = HashSet<String>()
+                // 经典版永远排在最前且来自本地
+                for (t in localThemes) {
+                    list.add(t)
+                    seen.add(t.id)
+                }
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "")
+                    if (id.isEmpty() || seen.contains(id)) continue
+                    seen.add(id)
+                    val hex = o.optString("accent", "888888").removePrefix("#").padStart(6, '0')
+                    val color = try {
+                        Color(("FF$hex").toLong(16))
+                    } catch (e: Exception) {
+                        Color(0xFF888888)
+                    }
+                    list.add(HqTheme(id, o.optString("name", id), o.optBoolean("dark", false), color))
+                }
+                themes = list
+                loaded = true
+                error = null
+            } catch (e: Exception) {
+                error = e.message ?: "加载失败"
+            } finally {
+                loading = false
+            }
+        }.start()
+    }
+}
+
+object HqThemeState {
+    private const val PREF = "hq_ui"
+    var current by mutableStateOf(localThemes[0])
+        private set
+
+    /** 启动时恢复上次应用的主题（持久化，重开不丢） */
+    fun init(ctx: Context) {
+        try {
+            val sp = ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            val id = sp.getString("theme_id", "") ?: ""
+            if (id.isEmpty()) return
+            var t = localThemes.firstOrNull { it.id == id }
+            if (t == null) {
+                val name = sp.getString("theme_name", id) ?: id
+                val dark = sp.getBoolean("theme_dark", false)
+                val accent = sp.getInt("theme_accent", 0xFF888888.toInt())
+                t = HqTheme(id, name, dark, Color(accent))
+            }
+            current = t
+        } catch (ignored: Exception) {
+        }
+    }
+
+    /** 应用主题并持久化 */
+    fun apply(ctx: Context, t: HqTheme) {
+        current = t
+        try {
+            ctx.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                .putString("theme_id", t.id)
+                .putString("theme_name", t.name)
+                .putBoolean("theme_dark", t.dark)
+                .putInt("theme_accent", t.accent.toArgb())
+                .apply()
+        } catch (ignored: Exception) {
+        }
+    }
+}
+
+/** 从经典 v162 我的页「主题商店」入口触发：通知 Compose 打开主题商店 */
+var hqOpenThemeStore by mutableStateOf(false)
+/** 应用内在线更新（Compose 主题共用）：检测 → 下载（带进度）→ 唤起系统安装器；底层复用 hqapi 的 Updater 与同一份 update.json */
+object HqUpdate {
+    const val ST_IDLE = 0
+    const val ST_CHECKING = 1
+    const val ST_LATEST = 2
+    const val ST_AVAILABLE = 3
+    const val ST_DOWNLOADING = 4
+    const val ST_READY = 5
+    const val ST_INSTALLING = 6
+    const val ST_NEED_PERM = 7
+    const val ST_ERROR = 8
+
+    var stage by mutableStateOf(ST_IDLE)
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    var newVersion by mutableStateOf<String?>(null)
+        private set
+    var newUrl by mutableStateOf<String?>(null)
+        private set
+    var notes by mutableStateOf("")
+        private set
+    var totalBytes by mutableStateOf(0L)
+        private set
+    var gotBytes by mutableStateOf(0L)
+        private set
+    var progress by mutableStateOf(0f)
+        private set
+    var currentVersionName by mutableStateOf("")
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 当前已安装版本名（不再写死 0.0.0.177） */
+    fun currentVersion(ctx: Context): String {
+        currentVersionName = try {
+            val app = ctx.applicationContext
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: ""
+        } catch (e: Exception) {
+            currentVersionName
+        }
+        return currentVersionName
+    }
+
+    fun check(ctx: Context) {
+        if (stage == ST_CHECKING || stage == ST_DOWNLOADING) return
+        val app = ctx.applicationContext
+        currentVersion(app)
+        stage = ST_CHECKING
+        message = "正在检查更新…"
+        newVersion = null
+        newUrl = null
+        notes = ""
+        Thread {
+            var r: JSONObject? = null
+            var errText = ""
+            try {
+                r = Updater.checkSync(app)
+            } catch (e: Exception) {
+                errText = e.message ?: "检查更新失败"
+            }
+            val res = r
+            if (res == null) {
+                main.post { stage = ST_ERROR; message = "检查更新失败：$errText" }
+                return@Thread
+            }
+            if (!res.optBoolean("ok", false)) {
+                val err = res.optString("msg", "检查更新失败")
+                main.post { stage = ST_ERROR; message = err }
+                return@Thread
+            }
+            val cur = res.optString("currentName", currentVersionName)
+            if (res.optBoolean("hasUpdate", false)) {
+                val name = res.optString("versionName", res.optInt("versionCode", 0).toString())
+                val url = res.optString("url", "")
+                val note = res.optString("notes", "")
+                val size = res.optLong("size", 0L)
+                main.post {
+                    currentVersionName = cur
+                    newVersion = name
+                    newUrl = url
+                    notes = note
+                    totalBytes = size
+                    gotBytes = 0L
+                    progress = 0f
+                    stage = ST_AVAILABLE
+                    message = "发现新版本 v$name"
+                }
+            } else {
+                main.post {
+                    currentVersionName = cur
+                    stage = ST_LATEST
+                    message = "当前已是最新版本 v$cur"
+                }
+            }
+        }.start()
+    }
+
+    /** 从发现新版本 → 下载 APK（实时进度）→ 完成后自动唤起安装 */
+    fun download(ctx: Context) {
+        val url = newUrl ?: return
+        if (stage == ST_DOWNLOADING || stage == ST_READY || stage == ST_INSTALLING || stage == ST_NEED_PERM) return
+        val app = ctx.applicationContext
+        stage = ST_DOWNLOADING
+        progress = 0f
+        gotBytes = 0L
+        message = "正在下载新版本…"
+        Thread {
+            try {
+                Updater.download(app, url) { got, total ->
+                    main.post {
+                        gotBytes = got
+                        if (total > 0) {
+                            totalBytes = total
+                            progress = (got.toFloat() / total).coerceIn(0f, 1f)
+                        }
+                        message = "正在下载新版本 ${(progress * 100).toInt()}%"
+                    }
+                }
+                main.post {
+                    progress = 1f
+                    if (totalBytes > 0) gotBytes = totalBytes
+                    stage = ST_READY
+                    message = "下载完成，准备安装…"
+                    install(app)
+                }
+            } catch (e: Exception) {
+                val m = e.message ?: "下载失败"
+                main.post { stage = ST_ERROR; message = "下载失败：$m" }
+            }
+        }.start()
+    }
+
+    /** 唤起系统安装器；未授予「安装未知应用」时先跳授权页，回到应用后由 onResume 自动继续 */
+    fun install(ctx: Context) {
+        val app = ctx.applicationContext
+        try {
+            if (!Updater.canInstall(app)) {
+                stage = ST_NEED_PERM
+                message = "请先允许「安装未知应用」，授权后返回应用会自动继续安装"
+                Updater.openInstallPermission(app)
+                return
+            }
+            val ok = Updater.install(app)
+            if (ok) {
+                stage = ST_INSTALLING
+                message = "已唤起系统安装器，按提示完成安装"
+            } else {
+                stage = ST_ERROR
+                message = "无法唤起系统安装器"
+            }
+        } catch (e: Exception) {
+            stage = ST_ERROR
+            message = "安装启动失败"
+        }
+    }
+
+    /** ComposeMainActivity.onResume 调用：从授权页回来且已授权 → 自动继续安装 */
+    fun onResume(ctx: Context) {
+        try {
+            if (stage == ST_NEED_PERM && Updater.canInstall(ctx.applicationContext)) install(ctx.applicationContext)
+        } catch (ignored: Exception) {
+        }
+    }
+}
+
+fun hqFmtSize(bytes: Long): String = when {
+    bytes <= 0 -> ""
+    bytes >= 1048576 -> String.format("%.1f MB", bytes / 1048576.0)
+    bytes >= 1024 -> String.format("%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+/** 主题 → 整套界面风格：不同风格有各自的布局/组件/字体/Dock，不只是换壁纸 */
+fun themeStyleOf(th: HqTheme): String {
+    val id = th.id
+    if (id.startsWith("v162")) return "classic"
+    return when (id) {
+        "m1" -> "obsidian"
+        "m2" -> "sky"
+        "m3" -> "magazine"
+        "neon", "f" -> "neon"
+        "hall", "a", "h", "m" -> "hall"
+        "swiss", "c", "j", "n" -> "swiss"
+        "mag1", "mag2", "mag3", "night", "b", "d", "g", "i", "k", "l", "o", "p" -> "magazine"
+        "dawn1", "dawn_r", "dawn0", "aurora", "_dbg_right", "_dbg_strip" -> "obsidian"
+        else -> if (th.dark) "obsidian" else "sky"
+    }
+}
+fun themeStyleName(th: HqTheme): String = themeCustomStyle(th.id) ?: when (themeStyleOf(th)) {
+    "sky" -> "通透"
+    "obsidian" -> "曜石"
+    "magazine" -> "杂志"
+    "swiss" -> "极简"
+    "neon" -> "霓虹"
+    "hall" -> "展厅"
+    else -> "经典"
+}
+/** 真实账号态（与经典 WebView / HQBridge 共用 SharedPreferences "hq"）：Compose 主题也读真实账号，切主题不掉账号 */
+object HqAccount {
+    var loggedIn by mutableStateOf(false)
+        private set
+    var phone by mutableStateOf("")
+        private set
+    var nickName by mutableStateOf("")
+        private set
+    var aid by mutableStateOf("")
+        private set
+
+    fun refresh(ctx: Context) {
+        try {
+            val sp = ctx.applicationContext.getSharedPreferences("hq", Context.MODE_PRIVATE)
+            loggedIn = (sp.getString("token", "") ?: "").isNotEmpty()
+            phone = sp.getString("phone", "") ?: ""
+            nickName = sp.getString("nickName", "") ?: ""
+            aid = sp.getString("aid", "") ?: ""
+        } catch (ignored: Exception) {
+        }
+    }
+
+    fun logout(ctx: Context) {
+        try {
+            val sp = ctx.applicationContext.getSharedPreferences("hq", Context.MODE_PRIVATE)
+            sp.edit().remove("token").remove("nickName").remove("aid").remove("grayRefreshToken")
+                .remove("kcId").remove("localNick").remove("localBio")
+                .remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl")
+                .remove("avatar").remove("avatarPhone").remove("vin").apply()
+        } catch (ignored: Exception) {
+        }
+        refresh(ctx)
+    }
+
+    /** 保存 Api.login 返回的登录态（与 HQBridge.login 相同字段），返回是否成功 */
+    fun saveLogin(ctx: Context, phoneIn: String, body: String): Boolean {
+        return try {
+            val o = JSONObject(body)
+            val d = o.optJSONObject("data") ?: return false
+            val token = d.optString("token", "")
+            if (token.isEmpty()) return false
+            val sp = ctx.applicationContext.getSharedPreferences("hq", Context.MODE_PRIVATE)
+            val sameProf = phoneIn == (sp.getString("avatarPhone", "") ?: "")
+            var nick = d.optString("nickName", "")
+            if (sameProf && !sp.getString("localNick", "").isNullOrEmpty()) nick = sp.getString("localNick", "") ?: ""
+            val led = sp.edit()
+                .putString("token", token).putString("phone", phoneIn).putString("nickName", nick)
+                .putString("aid", d.optString("aid", "")).putString("kcId", d.optString("cid", ""))
+                .putString("grayRefreshToken", d.optString("grayRefreshToken", ""))
+            if (!sameProf) led.remove("avatar").remove("avatarPhone").remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl").remove("vin")
+            led.apply()
+            refresh(ctx)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun errMsg(r: Api.Result): String {
+        val e = r.error
+        if (!e.isNullOrEmpty()) return e
+        try {
+            val b = r.body
+            if (!b.isNullOrEmpty()) {
+                val o = JSONObject(b)
+                for (k in arrayOf("errorMessage", "statusMessage", "errMessage", "message")) {
+                    val v = o.optString(k, "")
+                    if (v.isNotEmpty() && v != "null") return v
+                }
+                val res = o.optJSONObject("result")
+                if (res != null) for (k in arrayOf("errorMessage", "message")) {
+                    val v = res.optString(k, "")
+                    if (v.isNotEmpty() && v != "null") return v
+                }
+            }
+        } catch (ignored: Exception) {
+        }
+        return "请求失败（HTTP " + r.code + "）"
+    }
+}

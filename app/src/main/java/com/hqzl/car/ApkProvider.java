@@ -34,6 +34,8 @@ public class ApkProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String p = uri == null ? "" : (uri.getPath() == null ? "" : uri.getPath());
+        if (p.startsWith("/chooser/")) return "image/jpeg";
         return "application/vnd.android.package-archive";
     }
 
@@ -54,6 +56,19 @@ public class ApkProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        String p = uri == null ? "" : (uri.getPath() == null ? "" : uri.getPath());
+        if (p.startsWith("/chooser/")) {
+            String name = p.substring("/chooser/".length());
+            if (name.isEmpty() || name.contains("/") || name.contains("..")) throw new FileNotFoundException("bad name");
+            File d = new File(getContext().getCacheDir(), "chooser");
+            if (!d.exists()) d.mkdirs();
+            File cf = new File(d, name);
+            int m;
+            if ("r".equals(mode)) m = ParcelFileDescriptor.MODE_READ_ONLY;
+            else if ("w".equals(mode) || "wt".equals(mode)) m = ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE;
+            else m = ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE;
+            return ParcelFileDescriptor.open(cf, m);
+        }
         File f = file(getContext());
         if (!f.exists()) throw new FileNotFoundException("apk not found");
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);

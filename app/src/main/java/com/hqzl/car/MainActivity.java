@@ -6,8 +6,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.hardware.fingerprint.FingerprintManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.provider.MediaStore;
 import android.util.Base64;
 import java.io.ByteArrayOutputStream;
@@ -30,6 +32,8 @@ public class MainActivity extends Activity {
     private static final int REQ_SCAN = 1001;
     private static final int REQ_PICK_IMG = 1002;
     private static final int REQ_PICK_AVATAR = 1003;
+    private static final int REQ_FILE_CHOOSER = 1004;
+    private static final int REQ_CHOOSER_CAM_PERM = 1005;
     private WebView web;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences sp;
@@ -38,6 +42,11 @@ public class MainActivity extends Activity {
     private String pickCbId = null;
     private String avatarCbId = null;
     private boolean waitingInstallPerm = false;
+    private android.webkit.ValueCallback<Uri[]> filePathCallback = null;
+    private Uri chooserCamUri = null;
+    private boolean chooserWantCam = false;
+    private boolean chooserWantMulti = false;
+    private CancellationSignal fpSignal = null;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -124,6 +133,23 @@ public class MainActivity extends Activity {
                 android.util.Log.d("HQJS", m.message() + " @" + m.lineNumber());
                 return true;
             }
+
+            /** 页面里的 <input type="file">（停车拍照 / 相册选图）必须由原生接管，否则点击毫无反应。 */
+            @Override
+            public boolean onShowFileChooser(WebView view, android.webkit.ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    try { filePathCallback.onReceiveValue(null); } catch (Exception ignored) {}
+                }
+                filePathCallback = callback;
+                chooserWantCam = params != null && params.isCaptureEnabled();
+                chooserWantMulti = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                if (chooserWantCam && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_CHOOSER_CAM_PERM);
+                    return true;
+                }
+                openImageChooser();
+                return true;
+            }
         });
         web.addJavascriptInterface(new Bridge(), "HQ");
 
@@ -143,6 +169,79 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CHOOSER_CAM_PERM) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                // 没给相机权限：退化为仅从相册选择，不让点击无反应
+                chooserWantCam = false;
+                toastShort("未授予相机权限，已改为从相册选择");
+            }
+            openImageChooser();
+        }
+    }
+
+    private void toastShort(final String msg) {
+        try { Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {}
+    }
+
+    /** 弹出系统图片选择器：带拍照（ACTION_IMAGE_CAPTURE 输出到自有 provider）与相册（ACTION_GET_CONTENT）。 */
+    private void openImageChooser() {
+        Intent gallery = new Intent(Intent.ACTION_GET_CONTENT);
+        gallery.addCategory(Intent.CATEGORY_OPENABLE);
+        gallery.setType("image/*");
+        if (chooserWantMulti) gallery.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        Intent cam = null;
+        chooserCamUri = null;
+        if (chooserWantCam) {
+            try {
+                java.io.File dir = new java.io.File(getCacheDir(), "chooser");
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File f = new java.io.File(dir, "cam_" + System.currentTimeMillis() + ".jpg");
+                chooserCamUri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/chooser/" + f.getName());
+                cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                cam.putExtra(MediaStore.EXTRA_OUTPUT, chooserCamUri);
+                cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                java.util.List<android.content.pm.ResolveInfo> acts = getPackageManager()
+                        .queryIntentActivities(cam, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                for (android.content.pm.ResolveInfo ri : acts) {
+                    try {
+                        grantUriPermission(ri.activityInfo.packageName, chooserCamUri,
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception e) { cam = null; chooserCamUri = null; }
+        }
+        try {
+            Intent chooser;
+            if (cam != null) {
+                chooser = Intent.createChooser(gallery, "拍照或从相册选择");
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cam});
+            } else {
+                chooser = Intent.createChooser(gallery, "选择照片");
+            }
+            startActivityForResult(chooser, REQ_FILE_CHOOSER);
+        } catch (Exception e) {
+            // 某些精简系统没有相册选择器：再尝试直接拍照
+            if (cam != null) {
+                try { startActivityForResult(cam, REQ_FILE_CHOOSER); return; } catch (Exception ignored) {}
+            }
+            toastShort("当前设备没有可用的图片选择器");
+            finishFileChooser(null);
+        }
+    }
+
+    private void finishFileChooser(Uri[] result) {
+        android.webkit.ValueCallback<Uri[]> cbk = filePathCallback;
+        filePathCallback = null;
+        if (cbk != null) {
+            try { cbk.onReceiveValue(result); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (waitingInstallPerm) {
@@ -158,6 +257,33 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            Uri camUri = chooserCamUri;
+            chooserCamUri = null;
+            Uri[] result = null;
+            try {
+                if (resultCode == RESULT_OK) {
+                    java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+                    if (data != null) {
+                        android.content.ClipData cd = data.getClipData();
+                        if (cd != null) {
+                            for (int i = 0; i < cd.getItemCount(); i++) {
+                                if (cd.getItemAt(i) != null && cd.getItemAt(i).getUri() != null) uris.add(cd.getItemAt(i).getUri());
+                            }
+                        }
+                        if (data.getData() != null) uris.add(data.getData());
+                    }
+                    if (uris.isEmpty() && camUri != null) {
+                        String name = camUri.getLastPathSegment();
+                        java.io.File f = new java.io.File(new java.io.File(getCacheDir(), "chooser"), name == null ? "" : name);
+                        if (f.exists() && f.length() > 0) uris.add(camUri);
+                    }
+                    if (!uris.isEmpty()) result = uris.toArray(new Uri[0]);
+                }
+            } catch (Exception ignored) {}
+            finishFileChooser(result);
+            return;
+        }
         if (requestCode == REQ_SCAN) {
             String cid = scanCbId;
             scanCbId = null;
@@ -428,7 +554,7 @@ public class MainActivity extends Activity {
                             .putString("kcId", cid)
                             .putString("grayRefreshToken", d.optString("grayRefreshToken", ""));
                     if (!sameProf) {
-                        led.remove("avatar").remove("avatarPhone").remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl");
+                        led.remove("avatar").remove("avatarPhone").remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl").remove("vin");
                     }
                     led.apply();
                     JSONObject res = new JSONObject();
@@ -437,6 +563,7 @@ public class MainActivity extends Activity {
                     res.put("bio", bio);
                     res.put("phone", phone);
                     res.put("aid", aid);
+                    res.put("vin", sp.getString("vin", ""));
                     res.put("avatar", sameProf ? sp.getString("avatar", "") : "");
                     cb(cbId, res.toString());
                 } catch (Exception e) {
@@ -450,7 +577,7 @@ public class MainActivity extends Activity {
             sp.edit().remove("token").remove("nickName").remove("aid").remove("grayRefreshToken")
                     .remove("kcId").remove("localNick").remove("localBio")
                     .remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl")
-                    .remove("avatar").remove("avatarPhone").apply();
+                    .remove("avatar").remove("avatarPhone").remove("vin").apply();
         }
 
         @JavascriptInterface
@@ -494,6 +621,8 @@ public class MainActivity extends Activity {
                 o.put("kcId", sp.getString("kcId", ""));
                 o.put("token", sp.getString("token", ""));
                 o.put("grayRefreshToken", sp.getString("grayRefreshToken", ""));
+                o.put("vin", Api.vin(MainActivity.this));
+                o.put("pin", Api.pin(MainActivity.this));
                 String b64 = android.util.Base64.encodeToString(o.toString().getBytes("UTF-8"), android.util.Base64.NO_WRAP);
                 return "HQ1." + b64;
             } catch (Exception e) {
@@ -516,6 +645,8 @@ public class MainActivity extends Activity {
                 String nick = o.optString("nickName", "");
                 String aid = o.optString("aid", "");
                 String kcId = o.optString("kcId", "");
+                String vinIn = o.optString("vin", "");
+                String pinIn = o.optString("pin", "").trim();
                 boolean sameProf = !phone.isEmpty() && phone.equals(sp.getString("avatarPhone", ""));
                 String bio = sameProf ? sp.getString("localBio", "") : "";
                 if (sameProf && !sp.getString("localNick", "").isEmpty()) nick = sp.getString("localNick", "");
@@ -524,8 +655,12 @@ public class MainActivity extends Activity {
                         .putString("nickName", nick).putString("aid", aid)
                         .putString("kcId", kcId)
                         .putString("grayRefreshToken", o.optString("grayRefreshToken", ""));
+                if (vinIn.length() == 17) ied.putString("vin", vinIn);
+                // 安全码随登录态一起同步：源设备有则覆盖，没有则清掉本机旧码，避免继续用旧 PIN 控车
+                if (pinIn.matches("\\d{6}")) ied.putString("pin", pinIn); else ied.remove("pin");
                 if (!sameProf) {
                     ied.remove("avatar").remove("avatarPhone").remove("cloudNick").remove("cloudBio").remove("cloudAvatarUrl");
+                    if (vinIn.length() != 17) ied.remove("vin");
                 }
                 ied.apply();
                 JSONObject r = new JSONObject();
@@ -536,6 +671,7 @@ public class MainActivity extends Activity {
                 r.put("aid", aid);
                 r.put("hqAid", kcId);
                 r.put("vin", Api.vin(MainActivity.this));
+                r.put("pin", Api.pin(MainActivity.this));
                 r.put("avatar", sameProf ? sp.getString("avatar", "") : "");
                 return r.toString();
             } catch (Exception e) {
@@ -561,6 +697,153 @@ public class MainActivity extends Activity {
             Api.hqRequest(MainActivity.this, method, path, body, r -> cb(cbId, resultJson(r)));
         }
 
+        @JavascriptInterface
+        public void sendPinCode(final String cbId) {
+            Api.resetPinSendCode(MainActivity.this, r -> cb(cbId, resultJson(r)));
+        }
+        @JavascriptInterface
+        public void resetOfficialPin(final String code, final String pin, final String cbId) {
+            Api.resetPin(MainActivity.this, code, pin, r -> {
+                if (r != null && r.ok && pin != null && pin.trim().length() == 6) Api.setPin(MainActivity.this, pin);
+                cb(cbId, resultJson(r));
+            });
+        }
+        private java.io.File parkDir() {
+            java.io.File d = new java.io.File(getFilesDir(), "parkphotos");
+            if (!d.exists()) d.mkdirs();
+            return d;
+        }
+        private String parkListJson() {
+            try {
+                java.io.File[] fs = parkDir().listFiles((dir, name) -> name.endsWith(".jpg"));
+                java.util.Arrays.sort(fs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                org.json.JSONArray arr = new org.json.JSONArray();
+                for (int i = 0; i < fs.length && i < 9; i++) {
+                    byte[] raw = java.nio.file.Files.readAllBytes(fs[i].toPath());
+                    String url = "data:image/jpeg;base64," + android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP);
+                    org.json.JSONObject p = new org.json.JSONObject();
+                    p.put("id", fs[i].getName().replace(".jpg", ""));
+                    p.put("name", "停车照片 " + (i + 1));
+                    p.put("url", url);
+                    p.put("time", fs[i].lastModified());
+                    p.put("ts", fs[i].lastModified());
+                    arr.put(p);
+                }
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("ok", true);
+                o.put("photos", arr);
+                return o.toString();
+            } catch (Exception e) { return "{\"ok\":false,\"msg\":\"读取停车照片失败\"}"; }
+        }
+        @JavascriptInterface
+        public void parkPhotoList(final String cbId) { cb(cbId, parkListJson()); }
+        @JavascriptInterface
+        public void parkPhotoUpload(final String name, final String dataUrl, final String cbId) {
+            try {
+                java.io.File[] fs = parkDir().listFiles((dir, n) -> n.endsWith(".jpg"));
+                if (fs != null && fs.length >= 9) { cb(cbId, "{\"ok\":false,\"msg\":\"最多保存 9 张停车照片\"}"); return; }
+                String d = dataUrl == null ? "" : dataUrl;
+                int k = d.indexOf(",");
+                if (k >= 0) d = d.substring(k + 1);
+                byte[] raw = android.util.Base64.decode(d, android.util.Base64.DEFAULT);
+                java.io.File f = new java.io.File(parkDir(), System.currentTimeMillis() + ".jpg");
+                try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) { fo.write(raw); }
+                cb(cbId, parkListJson());
+            } catch (Exception e) { cb(cbId, "{\"ok\":false,\"msg\":\"照片保存失败\"}"); }
+        }
+        @JavascriptInterface
+        public void parkPhotoDelete(final String id, final String cbId) {
+            try {
+                if (id != null && id.matches("[0-9]{6,20}")) {
+                    java.io.File f = new java.io.File(parkDir(), id + ".jpg");
+                    if (f.exists()) f.delete();
+                }
+                cb(cbId, parkListJson());
+            } catch (Exception e) { cb(cbId, parkListJson()); }
+        }
+
+        /* ---------------- 在线反馈广场（需自建反馈服务，见 HQBridge.FEEDBACK_BASE） ---------------- */
+        private String feedbackHttp(String method, String path, JSONObject body) {
+            java.net.HttpURLConnection conn = null;
+            try {
+                java.net.URL u = new java.net.URL("https://feedback.example.com/hqapi" + path);
+                conn = (java.net.HttpURLConnection) u.openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
+                conn.setRequestMethod(method);
+                conn.setRequestProperty("Accept", "application/json");
+                if (body != null && !"GET".equals(method)) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] out = body.toString().getBytes("UTF-8");
+                    try (java.io.OutputStream os = conn.getOutputStream()) { os.write(out); os.flush(); }
+                }
+                int code = conn.getResponseCode();
+                java.io.InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                String txt = "";
+                if (is != null) {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) != -1) bo.write(buf, 0, n);
+                    is.close();
+                    txt = bo.toString("UTF-8");
+                }
+                if (txt == null || txt.trim().isEmpty()) return "{\"ok\":false,\"msg\":\"反馈广场无响应，请稍后重试\"}";
+                return txt;
+            } catch (Exception e) {
+                return "{\"ok\":false,\"msg\":\"反馈广场连接失败，请检查网络后重试\"}";
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        @JavascriptInterface
+        public void feedbackList(final String type, final String query, final String cbId) {
+            new Thread(() -> {
+                try {
+                    String p = "/api/hq/feedback?type=" + java.net.URLEncoder.encode(type == null ? "" : type, "UTF-8")
+                            + "&q=" + java.net.URLEncoder.encode(query == null ? "" : query, "UTF-8");
+                    cb(cbId, feedbackHttp("GET", p, null));
+                } catch (Exception e) { cb(cbId, "{\"ok\":false,\"msg\":\"反馈广场参数错误\"}"); }
+            }).start();
+        }
+        @JavascriptInterface
+        public void feedbackCreate(final String type, final String content, final String author, final String clientId, final String imagesJson, final String cbId) {
+            new Thread(() -> {
+                try {
+                    String c = content == null ? "" : content.trim();
+                    if (c.isEmpty()) { cb(cbId, "{\"ok\":false,\"msg\":\"请填写反馈内容\"}"); return; }
+                    JSONObject o = new JSONObject();
+                    o.put("type", type == null ? "其他" : type);
+                    o.put("content", c.length() > 500 ? c.substring(0, 500) : c);
+                    o.put("author", author == null ? "匿名车友" : author);
+                    o.put("clientId", clientId == null ? "" : clientId);
+                    if (imagesJson != null && !imagesJson.trim().isEmpty()) {
+                        try {
+                            org.json.JSONArray imgs = new org.json.JSONArray(imagesJson);
+                            if (imgs.length() > 0) o.put("images", imgs);
+                        } catch (Exception ignored) {}
+                    }
+                    cb(cbId, feedbackHttp("POST", "/api/hq/feedback", o));
+                } catch (Exception e) { cb(cbId, "{\"ok\":false,\"msg\":\"发布失败\"}"); }
+            }).start();
+        }
+        @JavascriptInterface
+        public void feedbackReply(final String id, final String content, final String author, final String clientId, final String cbId) {
+            new Thread(() -> {
+                try {
+                    String c = content == null ? "" : content.trim();
+                    if (c.isEmpty()) { cb(cbId, "{\"ok\":false,\"msg\":\"请填写回复内容\"}"); return; }
+                    JSONObject o = new JSONObject();
+                    o.put("id", id == null ? "" : id);
+                    o.put("content", c.length() > 300 ? c.substring(0, 300) : c);
+                    o.put("author", author == null ? "匿名车友" : author);
+                    o.put("clientId", clientId == null ? "" : clientId);
+                    cb(cbId, feedbackHttp("POST", "/api/hq/feedback/reply", o));
+                } catch (Exception e) { cb(cbId, "{\"ok\":false,\"msg\":\"回复失败\"}"); }
+            }).start();
+        }
+
         /** 用系统浏览器打开官方页面（服务评价等外部 H5）。 */
         @JavascriptInterface
         public void openUrl(final String url) {
@@ -577,6 +860,13 @@ public class MainActivity extends Activity {
             });
         }
 
+        @JavascriptInterface
+        public void resolveVehicle(final String cbId) {
+            Api.resolveVin(MainActivity.this, r -> {
+                String v = r != null && r.ok ? Api.vin(MainActivity.this) : "";
+                cb(cbId, "{\"ok\":" + (v.length() == 17 ? "true" : "false") + ",\"vin\":\"" + v + "\"}");
+            });
+        }
         @JavascriptInterface
         public void snapshot(final String cbId) {
             Api.snapshot(MainActivity.this, r -> cb(cbId, resultJson(r)));
@@ -633,6 +923,78 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setPin(final String pin) {
             Api.setPin(MainActivity.this, pin);
+        }
+
+        /* ---------------- 本机指纹验证（绑定后可用于多设备同步码 / 控车二次验证） ---------------- */
+        private FingerprintManager fpMgr() {
+            try { return (FingerprintManager) getSystemService(FINGERPRINT_SERVICE); } catch (Exception e) { return null; }
+        }
+        private boolean fpReady(FingerprintManager m) {
+            try { return m != null && m.isHardwareDetected() && m.hasEnrolledFingerprints(); } catch (Exception e) { return false; }
+        }
+        @JavascriptInterface
+        public String fingerprintStatus() {
+            try {
+                FingerprintManager m = fpMgr();
+                boolean hw = false, enrolled = false;
+                try { hw = m != null && m.isHardwareDetected(); } catch (Exception ignored) {}
+                try { enrolled = m != null && m.hasEnrolledFingerprints(); } catch (Exception ignored) {}
+                JSONObject o = new JSONObject();
+                o.put("available", hw && enrolled);
+                o.put("hardware", hw);
+                o.put("enrolled", enrolled);
+                o.put("bound", sp.getBoolean("fp_bound", false));
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"available\":false,\"hardware\":false,\"enrolled\":false,\"bound\":false}";
+            }
+        }
+        @JavascriptInterface
+        public void fingerprintAuth(final String mode, final String cbId) {
+            ui.post(() -> {
+                final FingerprintManager m = fpMgr();
+                if (!fpReady(m)) {
+                    boolean hw = false;
+                    try { hw = m != null && m.isHardwareDetected(); } catch (Exception ignored) {}
+                    cb(cbId, "{\"ok\":false,\"msg\":\"" + (hw ? "请先在系统设置中录入指纹" : "当前设备不支持指纹识别") + "\"}");
+                    return;
+                }
+                if (fpSignal != null) { try { fpSignal.cancel(); } catch (Exception ignored) {} }
+                final boolean isBind = "bind".equals(mode);
+                fpSignal = new CancellationSignal();
+                try {
+                    m.authenticate(null, fpSignal, 0, new FingerprintManager.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(FingerprintManager.AuthenticationResult result) {
+                            fpSignal = null;
+                            if (isBind) sp.edit().putBoolean("fp_bound", true).apply();
+                            cb(cbId, "{\"ok\":true}");
+                        }
+                        @Override
+                        public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            fpSignal = null;
+                            String msg = errString == null ? "" : String.valueOf(errString);
+                            cb(cbId, "{\"ok\":false,\"msg\":" + JSONObject.quote(msg.isEmpty() ? "指纹验证已取消" : msg) + "}");
+                        }
+                        @Override public void onAuthenticationHelp(int helpCode, CharSequence helpString) {}
+                        @Override public void onAuthenticationFailed() {}
+                    }, null);
+                } catch (Exception e) {
+                    fpSignal = null;
+                    cb(cbId, "{\"ok\":false,\"msg\":\"指纹验证无法启动\"}");
+                }
+            });
+        }
+        @JavascriptInterface
+        public String fingerprintUnbind() {
+            sp.edit().remove("fp_bound").apply();
+            return "{\"ok\":true}";
+        }
+        @JavascriptInterface
+        public void fingerprintCancel() {
+            ui.post(() -> {
+                if (fpSignal != null) { try { fpSignal.cancel(); } catch (Exception ignored) {} fpSignal = null; }
+            });
         }
 
         @JavascriptInterface
