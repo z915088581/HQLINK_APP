@@ -17,11 +17,11 @@ REGISTRY = RUST / "registry"
 SOURCES_KOTLIN = (
     "NavigationAction", "ThemeStoreProjection", "ThemeCatalogPolicy", "ThemeImageCachePolicy",
     "ClockPresentation", "UpdatePresentation", "CarouselPolicy", "DrivingOverview", "DrivingSummary",
-    "HqTrip", "VehicleResponseParser", "VehicleRepository", "VehicleReadTransport", "VehicleReadHttp",
+    "HqTrip", "VehicleResponseParser", "VehicleRepository", "VehicleReadTransport", "VehicleReadHttp", "VehicleVinLookup",
     "PaletteArgb", "ServiceDisplay", "TelemetryTimePolicy", "ThemeProfiles", "ThemeSelectionPolicy", "VehicleDisplay", "VehicleRefresh",
 )
 NATIVE_ONLY = ("CatalogPolicySmoke", "ImageCachePolicySmoke", "DisplayProjectionSmoke")
-HOST_ONLY = ("VehicleRefreshSmoke", "VehicleReadTransportSmoke", "VehicleReadHttpSmoke")
+HOST_ONLY = ("VehicleRefreshSmoke", "VehicleReadTransportSmoke", "VehicleReadHttpSmoke", "VehicleVinAuthoritySmoke")
 DUAL = (
     "CarouselPolicySmoke", "DrivingOverviewSmoke", "DrivingSummarySmoke", "PaletteSmoke",
     "ServiceDisplaySmoke", "TelemetryTimeSmoke", "ThemeProfilesSmoke", "ThemeSelectionSmoke", "VehicleDisplaySmoke", "UiPolicyAdapterSmoke",

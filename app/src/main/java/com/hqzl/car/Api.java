@@ -61,6 +61,7 @@ public class Api {
         public boolean sessionExpired;
         // Lookup result only; the read-side coordinator decides whether it still owns this response.
         String resolvedVehicleVin = "";
+        boolean resolvedVehiclePreferred;
     }
 
     public interface Cb {
@@ -660,26 +661,14 @@ public class Api {
             hqRequest(c, "POST", "/carcenter/internalVehicleList", body.toString(), resp -> {
                 Result out = new Result();
                 out.code = resp.code; out.body = resp.body; out.ok = resp.ok; out.error = resp.error;
-                String found = "";
-                if (resp.ok && resp.body != null) {
-                    try {
-                        JSONObject o = new JSONObject(resp.body);
-                        JSONObject d = o.optJSONObject("data");
-                        org.json.JSONArray recs = d != null ? d.optJSONArray("records") : null;
-                        if (recs != null) {
-                            for (int i = 0; i < recs.length(); i++) {
-                                JSONObject rec = recs.optJSONObject(i);
-                                if (rec == null) continue;
-                                String v = rec.optString("vin", "").trim();
-                                if (v.length() != 17) continue;
-                                boolean cur = rec.optInt("current", 0) == 1 || rec.optBoolean("isCurrent", false) || rec.optBoolean("defaultFlag", false);
-                                if (cur) { found = v; break; }
-                                if (found.isEmpty()) found = v;
-                            }
-                        }
-                    } catch (Exception ignored) {}
+                VehicleVinLookup.Match match = resp.ok && resp.body != null
+                        ? VehicleVinLookup.parse(resp.body) : null;
+                out.ok = match != null;
+                if (match != null) {
+                    out.resolvedVehicleVin = match.getVin();
+                    out.resolvedVehiclePreferred = match.getPreferred();
+                    out.error = null;
                 }
-                if (!found.isEmpty()) { out.resolvedVehicleVin = found; out.ok = true; out.error = null; } else { out.ok = false; }
                 cb.onResult(out);
             });
         } catch (Exception e) {

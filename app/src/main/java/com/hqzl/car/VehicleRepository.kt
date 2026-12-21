@@ -20,6 +20,7 @@ internal data class VehicleReadData(
     val trips: List<HqTrip>? = null,
     val tripPlaces: Map<String, String> = emptyMap(),
     val pendingTripPlaces: Set<String> = emptySet(),
+    val failedVisibleTripPlaceKeys: Set<String> = emptySet(),
 ) {
     fun tripPlaceLabel(key: String?): String = when {
         key == null -> "未记录位置"
@@ -40,7 +41,7 @@ internal data class VehicleReadView(
     val scope: Any? = null,
 ) {
     val canRetryTripPlaces get() = status == Status.CURRENT &&
-        data.tripPlaces.any { (key, name) -> name == UNKNOWN_TRIP_PLACE && key !in data.pendingTripPlaces }
+        data.failedVisibleTripPlaceKeys.isNotEmpty()
 
     val notice: String? get() = when (status) {
         Status.CURRENT -> if (canRetryTripPlaces) "部分行程地点未解析" else null
@@ -128,7 +129,11 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
             Section.TRIPS -> complete(Parser::parseDriveList) { trips ->
                 derived = Derived(trips = trips)
                 val activeKeys = trips.flatMap { listOfNotNull(it.trip.startKey, it.trip.endKey) }.toSet()
-                data.copy(trips = trips.map { it.trip }, tripPlaces = data.tripPlaces.filterKeys { it in activeKeys })
+                data.copy(
+                    trips = trips.map { it.trip },
+                    tripPlaces = data.tripPlaces.filterKeys { it in activeKeys },
+                    failedVisibleTripPlaceKeys = emptySet(),
+                )
             }
         }
         if (!taken) return null
@@ -147,9 +152,11 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         if (!accepts(batch) || key in data.pendingTripPlaces ||
             data.trips?.any { it.startKey == key || it.endKey == key } != true
         ) return false
-        val cached = data.tripPlaces[key]
-        if (cached != null && cached != UNKNOWN_TRIP_PLACE) return false
-        data = data.copy(pendingTripPlaces = data.pendingTripPlaces + key)
+        if (key in data.tripPlaces) return false
+        data = data.copy(
+            pendingTripPlaces = data.pendingTripPlaces + key,
+            failedVisibleTripPlaceKeys = data.failedVisibleTripPlaceKeys - key,
+        )
         publish(view)
         return true
     }
@@ -159,10 +166,12 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         val address = body?.let(Parser::parseRegeo)?.takeIf { it.addr.isNotEmpty() }
         val name = address?.title?.takeIf { it.isNotEmpty() }
             ?: address?.addr?.substringAfterLast(" · ")?.takeIf { it.isNotEmpty() }
-        // Cache the UI placeholder for this view; the next refresh may retry it.
+        // Only real addresses enter the cache. Record failures only for attempted visible rows.
         data = data.copy(
-            tripPlaces = data.tripPlaces + (key to (name ?: UNKNOWN_TRIP_PLACE)),
+            tripPlaces = if (name != null) data.tripPlaces + (key to name) else data.tripPlaces,
             pendingTripPlaces = data.pendingTripPlaces - key,
+            failedVisibleTripPlaceKeys = if (name == null) data.failedVisibleTripPlaceKeys + key
+            else data.failedVisibleTripPlaceKeys - key,
         )
         publish(view)
     }
@@ -173,7 +182,7 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         retained += unfinished.filter(::hasPrior)
         if (data.pendingTripPlaces.isNotEmpty()) {
             data = data.copy(
-                tripPlaces = data.tripPlaces + data.pendingTripPlaces.associateWith { UNKNOWN_TRIP_PLACE },
+                failedVisibleTripPlaceKeys = data.failedVisibleTripPlaceKeys + data.pendingTripPlaces,
                 pendingTripPlaces = emptySet(),
             )
         }

@@ -22,6 +22,7 @@ internal class AndroidVehicleReadIo(private val app: Context, private val main: 
         val cb = Api.Cb {
             callback(VehicleReadHttp.response(
                 endpoint, it.code, it.body.orEmpty(), it.ok, it.sessionExpired, it.resolvedVehicleVin.orEmpty(),
+                it.resolvedVehiclePreferred,
             ))
         }
         when (endpoint) {

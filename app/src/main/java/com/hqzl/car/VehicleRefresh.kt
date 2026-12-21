@@ -65,6 +65,16 @@ internal class VehicleSelectionFence(private var expected: String) {
     fun published(value: String) { expected = value }
 }
 
-internal fun chooseReadVehicle(requested: String?, profile: String?, lookup: String?, known: String?): String? =
-    listOfNotNull(profile, lookup, known.takeIf { requested == null })
-        .firstOrNull { it.length == 17 && (requested == null || requested == it) }
+internal fun chooseReadVehicle(
+    requested: String?,
+    profile: String?,
+    lookup: String?,
+    known: String?,
+    lookupPreferred: Boolean = false,
+): String? {
+    // Preserve an explicit choice only if this session's responses confirm that VIN.
+    if (requested != null) return requested.takeIf { it.length == 17 && (it == profile || it == lookup) }
+    val candidate = lookup?.takeIf { it.length == 17 }
+    if (lookupPreferred && candidate != null) return candidate
+    return listOfNotNull(profile, candidate, known).firstOrNull { it.length == 17 }
+}

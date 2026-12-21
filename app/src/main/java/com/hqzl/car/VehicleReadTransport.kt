@@ -11,6 +11,7 @@ internal enum class VehicleReadEndpoint { RESOLVE, PROFILE, SNAPSHOT, LOCATION, 
 
 internal data class VehicleReadResponse(
     val ok: Boolean = false, val body: String = "", val resolvedVin: String = "",
+    val resolvedVinPreferred: Boolean = false,
 )
 
 /** OS and gateway boundary. Only opaque session identity reaches the coordinator. */
@@ -122,7 +123,7 @@ internal class VehicleReadTransport(private val repository: VehicleRepository) {
                         val profile = body.takeIf { profileResult.ok }?.let { VehicleResponseParser.parseVehicle(it, requested) }
                         val resolvedVin = resolved.resolvedVin.takeIf { resolved.ok }
                         val vin = chooseReadVehicle(requested, profile?.vin, resolvedVin,
-                            knownVehicle.takeUnless { vehicleChangedElsewhere })
+                            knownVehicle.takeUnless { vehicleChangedElsewhere }, resolved.resolvedVinPreferred)
                         if (vin == null) {
                             repository.receive(batch, Section.PROFILE, false, "")
                             for (section in Section.entries) if (section != Section.PROFILE) {

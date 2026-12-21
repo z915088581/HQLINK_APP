@@ -12,6 +12,7 @@ internal object VehicleReadHttp {
         legacyOk: Boolean,
         sessionExpired: Boolean,
         resolvedVin: String,
+        resolvedVinPreferred: Boolean = false,
     ): VehicleReadResponse {
         // These endpoints used a different classifier or required a success marker even
         // before the refactor. Preserve their existing result contract.
@@ -20,7 +21,7 @@ internal object VehicleReadHttp {
                 code == 200 && !sessionExpired && acceptsEnvelope(body)
             else -> legacyOk
         }
-        return VehicleReadResponse(ok, body, resolvedVin)
+        return VehicleReadResponse(ok, body, resolvedVin, resolvedVinPreferred)
     }
 
     private fun acceptsEnvelope(body: String): Boolean {

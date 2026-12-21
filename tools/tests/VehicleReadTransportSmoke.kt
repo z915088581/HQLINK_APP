@@ -118,8 +118,66 @@ private fun tripAddressTimeouts() {
     }
 }
 
+private fun tripRetryFollowsVisibleRows() {
+    val repo = VehicleRepository()
+    val io = QueuedReadIo()
+    val transport = VehicleReadTransport(repo)
+    fun reply(cb: Reply, response: VehicleReadResponse) { cb(response); io.drain() }
+    fun reply(endpoint: VehicleReadEndpoint, body: String) =
+        reply(io.last(endpoint), VehicleReadResponse(ok = true, body = body))
+
+    fun refresh(rows: List<Int>, force: Boolean): List<Reply> {
+        transport.sync(io, force); io.drain()
+        reply(io.last(RESOLVE), lookup(A))
+        reply(io.last(PROFILE), profile(A))
+        val beforeTrips = io.geo.size
+        val trips = rows.joinToString(",") { row ->
+            """{"startTime":${1_799_999_990_000L - row},"travelOdograph":4,"startlatitude":39.$row,"startlongitude":116.4}"""
+        }
+        reply(TRIPS, """{"result":[$trips]}""")
+        val lookups = io.geo.drop(beforeTrips)
+        reply(SNAPSHOT, """{"result":{"mapData":{"V015":{"val":500}}}}""")
+        reply(STATS, """{"data":{"activeDays":1}}""")
+        reply(HISTORY, """{"result":{"score":90}}""")
+        reply(WEEK, """{"result":{"travelOdograph":4}}""")
+        reply(io.last(LOCATION), location("known"))
+        check(repo.view.status == Status.CURRENT)
+        return lookups
+    }
+
+    val initial = refresh(listOf(1, 2, 3, 4, 5), force = false)
+    check(initial.size == 4)
+    val successfulKey = checkNotNull(repo.view.data.trips!![0].startKey)
+    val failedKey = checkNotNull(repo.view.data.trips!![3].startKey)
+    initial.take(3).forEach { reply(it, geoResponse) }
+    reply(initial.last(), VehicleReadResponse())
+    check(repo.view.canRetryTripPlaces && repo.view.notice != null)
+
+    // One new trip pushes the failed fourth row offscreen, but the trip is still retained.
+    val shifted = refresh(listOf(0, 1, 2, 3, 4, 5), force = true)
+    reply(shifted.single(), geoResponse)
+    check(repo.view.data.trips!![4].startKey == failedKey)
+    check(repo.view.data.tripPlaceLabel(failedKey) == UNKNOWN_TRIP_PLACE)
+    check(repo.view.data.tripPlaces[successfulKey] == "Synthetic city")
+    check(!repo.view.canRetryTripPlaces && repo.view.notice == null)
+
+    // If the same row becomes visible again, retry and expose a failure normally.
+    val visibleAgain = refresh(listOf(1, 2, 3, 4, 5), force = true)
+    check(repo.view.data.tripPlaceLabel(failedKey) == "解析中…")
+    reply(visibleAgain.single(), VehicleReadResponse())
+    check(repo.view.canRetryTripPlaces && repo.view.notice != null)
+    val retried = refresh(listOf(1, 2, 3, 4, 5), force = true)
+    // The real response can have the same text as the UI fallback; it is still a resolved place.
+    reply(retried.single(), VehicleReadResponse(ok = true, body = """{"data":{"city":"未知地点"}}"""))
+    check(repo.view.data.tripPlaceLabel(failedKey) == UNKNOWN_TRIP_PLACE)
+    check(repo.view.data.tripPlaces[failedKey] == UNKNOWN_TRIP_PLACE)
+    check(!repo.view.canRetryTripPlaces && repo.view.notice == null)
+    check(refresh(listOf(1, 2, 3, 4, 5), force = true).isEmpty())
+}
+
 fun main() {
     tripAddressTimeouts()
+    tripRetryFollowsVisibleRows()
     val repo = VehicleRepository()
     val io = QueuedReadIo()
     val transport = VehicleReadTransport(repo)
