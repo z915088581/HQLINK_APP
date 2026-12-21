@@ -170,7 +170,7 @@ fun THJ(onOpen: (String) -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                THBar(Modifier.fillMaxWidth(), (HqCar.scoreInt.coerceIn(0, 100) / 100f).takeIf { it > 0f } ?: 0.5f)
+                THBar(Modifier.fillMaxWidth(), HqCar.scoreFrac)
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth()) {
                     Text("今日已行驶", color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium)
@@ -266,7 +266,7 @@ fun THN(onOpen: (String) -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 THEnergyLine("燃油续航", if (HqAccount.loggedIn) "—" else "100", "km")
                 Spacer(Modifier.height(12.dp))
-                THEnergyLine("综合续航", HqCar.rangeText, "km")
+                THEnergyLine("综合续航", HqCar.rangeText, HqCar.rangeUnit)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -348,10 +348,10 @@ fun THF(onOpen: (String) -> Unit) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 THHudBlock(Modifier.weight(1f), "SPEED", "0", "km/h")
-                THHudBlock(Modifier.weight(1f), "BATTERY", HqCar.batteryText, "%")
+                THHudBlock(Modifier.weight(1f), "BATTERY", HqCar.batteryText, HqCar.batteryUnit)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                THHudBlock(Modifier.weight(1f), "TIRE", HqCar.tireText, "bar")
+                THHudBlock(Modifier.weight(1f), "TIRE", HqCar.tireText, HqCar.tireUnit)
                 THHudBlock(Modifier.weight(1f), "CABIN", HqCar.cabinTempText, "°C")
             }
         }
@@ -422,7 +422,7 @@ fun THA(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf(Triple("电量", HqCar.batteryText, "%"), Triple("油量", HqCar.oilPctText, "%"), Triple("胎压", HqCar.tireText, "bar")).forEachIndexed { i, (k, v, u) ->
+            listOf(Triple("电量", HqCar.batteryText, HqCar.batteryUnit), Triple("油量", HqCar.oilPctText, HqCar.oilPctUnit), Triple("胎压", HqCar.tireText, HqCar.tireUnit)).forEachIndexed { i, (k, v, u) ->
                 Column(Modifier.weight(1f).thTap { onOpen("drive") }, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(k, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))

@@ -79,7 +79,7 @@ fun THMag1(onOpen: (String) -> Unit) {
             }
             Column(Modifier.weight(1f)) {
                 Text("电量", color = Ink3, fontSize = 10.sp, letterSpacing = 1.sp)
-                Text("${HqCar.batteryText} %", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Serif)
+                Text(HqCar.batteryPctSpaced, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Serif)
             }
             Column(Modifier.weight(1f)) {
                 Text("本周里程", color = Ink3, fontSize = 10.sp, letterSpacing = 1.sp)
@@ -200,7 +200,7 @@ fun THMag3(onOpen: (String) -> Unit) {
             TH4Rule()
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Column(Modifier.weight(1f)) { Text("剩余续航", color = Ink3, fontSize = 10.sp); Text(HqCar.rangeKm, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Black) }
-                Column(Modifier.weight(1f)) { Text("电量", color = Ink3, fontSize = 10.sp); Text("${HqCar.batteryText} %", color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Black) }
+                Column(Modifier.weight(1f)) { Text("电量", color = Ink3, fontSize = 10.sp); Text(HqCar.batteryPctSpaced, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Black) }
                 Column(Modifier.weight(1f)) { Text("胎压", color = Ink3, fontSize = 10.sp); Text(HqCar.tireBar, color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Black) }
             }
             TH4Rule()
@@ -534,7 +534,7 @@ fun THK(onOpen: (String) -> Unit) {
                 Spacer(Modifier.width(54.dp))
             }
             TH4Rule()
-            THLedgerRow("蓄电池电量", "${HqCar.batteryText} %", if (HqAccount.loggedIn) HqCar.carHealth else "正常")
+            THLedgerRow("蓄电池电量", HqCar.batteryPctSpaced, if (HqAccount.loggedIn) HqCar.carHealth else "正常")
             TH4Rule(Modifier.padding(horizontal = 16.dp))
             THLedgerRow("油箱余量", HqCar.oilPctDash, if (HqAccount.loggedIn) HqCar.carHealth else "正常")
             TH4Rule(Modifier.padding(horizontal = 16.dp))
@@ -544,7 +544,7 @@ fun THK(onOpen: (String) -> Unit) {
             TH4Rule(Modifier.padding(horizontal = 16.dp))
             THLedgerRow("本周里程", "${HqCar.weekKmText} km", "本周")
             TH4Rule(Modifier.padding(horizontal = 16.dp))
-            THLedgerRow("机油寿命", "${HqCar.oilLifeText} %", if (HqAccount.loggedIn) "暂无" else "良好")
+            THLedgerRow("机油寿命", HqCar.serviceDisplay().oilSpaced, if (HqAccount.loggedIn) "暂无" else "良好")
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -609,7 +609,7 @@ fun THL(onOpen: (String) -> Unit) {
                     Text("续航", color = Ink3, fontSize = 10.sp)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${HqCar.batteryText} %", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Serif)
+                    Text(HqCar.batteryPctSpaced, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Serif)
                     Text("电量", color = Ink3, fontSize = 10.sp)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -653,7 +653,7 @@ fun THO(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(16.dp))
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(26.dp)).background(Card).border(1.dp, CardLine, RoundedCornerShape(26.dp))) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                THCheckRow("蓄电池电量", "${HqCar.batteryText} %")
+                THCheckRow("蓄电池电量", HqCar.batteryPctSpaced)
                 TH4Rule()
                 THCheckRow("轮胎气压", HqCar.tireBar)
                 TH4Rule()

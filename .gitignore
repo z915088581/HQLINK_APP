@@ -31,3 +31,4 @@ Thumbs.db
 _tools/
 preview_*.png
 preview_*.jpg
+/native/theme-core/target/

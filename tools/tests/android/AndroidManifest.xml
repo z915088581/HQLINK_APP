@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hqzl.rustsmoke">
+    <application android:label="HQLINK Rust smoke" />
+    <instrumentation android:name=".ReleaseRustSmoke"
+        android:targetPackage="com.YUMI.hqlink" />
+</manifest>

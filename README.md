@@ -82,7 +82,13 @@ const val THEME_BASE_URL = "https://你的域名/themes"
 
 ## 构建
 
-环境要求：Android Studio / JDK 17 / Android SDK 35（含 Build Tools 35.0.0）。仓库的 Gradle Wrapper 固定为 8.9。
+环境要求：Android Studio / JDK 17 / Android SDK 35（含 Build Tools 35.0.0）、Python 3、Rustup（Cargo 必须在 PATH）、Android NDK 28.2.13676358（r28c）。Gradle Wrapper 固定为 8.9，Rust 工具链固定为 1.85.1。
+
+首次构建，用 SDK Manager 安装该版本 NDK（或 `sdkmanager "ndk;28.2.13676358"`），设置 `ANDROID_HOME`；也可以用 `ANDROID_NDK_HOME` 明确指定 NDK 目录。安装 Rust Android 目标：
+
+```bash
+rustup target add --toolchain 1.85.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+```
 
 ```bash
 # 1. 在 local.properties 配置 Android SDK 路径（本地文件，不入库）
@@ -97,6 +103,18 @@ const val THEME_BASE_URL = "https://你的域名/themes"
 生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。用 `python3 tools/check_native_apk.py app/build/outputs/apk/release/app-release-unsigned.apk` 检查经收缩的发布包没有经典网页资源和 WebView 类型。检查未收缩的 Debug 包时，加 `--debug-dexdump <SDK 的 dexdump 路径>`；该模式只允许 AndroidX 自带的地址识别兼容调用，不允许 WebView 界面。
 
 说明：Java 源码（`Api.java`、`Updater.java` 等）已直接放在 `app/src/main/java/com/hqzl/car/` 随 Gradle 一起编译，不再依赖预编译的 `hqapi.jar`。
+
+### Rust 应用核心
+
+`native/theme-core/` 校验并规范化主题清单，经 JNI 一次性返回结果给 Compose。Rust 还负责主题分类、图片采样倍率、返回优先级、下载大小单位和本地更新状态流转。Kotlin 仍负责 Compose、磁盘缓存、HTTP 请求、Bitmap 解码和安装器调用。账号、车辆接口和平台校验未改，详见 [重构边界与验收](docs/rust-app-core.md)。缺少动态库时仍能显示内置主题，并在主题商店显示错误，不覆盖已有缓存。清单使用标准 UTF-8 JSON（兼容 UTF-8 BOM）；不再接受无引号键名等非标准 JSON 写法。
+
+```bash
+./gradlew :app:verifyRustCore
+# :app:check 也会执行上面的主机回归。
+# 仅运行 Rust 单测：(cd native/theme-core && cargo test --locked)
+```
+
+`:app:assembleDebug` 和 `:app:assembleRelease` 都会为 arm64-v8a、armeabi-v7a、x86、x86_64 编译并打包 Rust 动态库，不需要提交二进制库。Release 检查核对四种 ELF 架构、JNI 桥名和实际导出符号。[最低版本 Release 实测](docs/rust-app-core.md#统一回归与-android-80-release-实测)另外验证 Android 8.0 上的直接 JNI。
 
 ### 客户端证书
 

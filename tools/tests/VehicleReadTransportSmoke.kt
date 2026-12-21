@@ -1,0 +1,180 @@
+package com.hqzl.car
+
+import com.hqzl.car.VehicleReadEndpoint.*
+import com.hqzl.car.VehicleRefresh.Status
+
+private typealias Reply = (VehicleReadResponse) -> Unit
+
+private class QueuedReadIo : VehicleReadIo {
+    var currentScope: Any? = Any()
+    var selectedVin = ""
+    var vinReads = 0
+    var broken: VehicleReadEndpoint? = null
+    val writes = mutableListOf<String>()
+    val requests = mutableListOf<Pair<VehicleReadEndpoint, Reply>>()
+    val geo = mutableListOf<Reply>()
+    private val posted = ArrayDeque<() -> Unit>()
+    private val delayed = mutableListOf<Pair<Long, () -> Unit>>()
+    private var dispatching = false
+    private var now = 1_800_000_000_000L
+
+    override fun scope() = currentScope
+    override fun vin(): String { vinReads++; return selectedVin }
+    override fun setVin(value: String) { selectedVin = value; writes += value }
+    override fun onDispatchThread() = dispatching
+    override fun post(task: () -> Unit) { posted.addLast(task) }
+    override fun postDelayed(delayMs: Long, task: () -> Unit) { delayed += now + delayMs to task }
+    override fun nowMillis() = now
+    override fun request(endpoint: VehicleReadEndpoint, callback: Reply) {
+        check(dispatching)
+        requests += endpoint to callback
+        if (endpoint == broken) throw IllegalStateException("synthetic transport failure")
+    }
+    override fun reverseGeocode(lat: String, lng: String, callback: Reply) {
+        check(dispatching && lat.contains('.') && lng.contains('.'))
+        geo += callback
+    }
+    fun count(endpoint: VehicleReadEndpoint) = requests.count { it.first == endpoint }
+    fun last(endpoint: VehicleReadEndpoint) = requests.last { it.first == endpoint }.second
+    fun drain() {
+        check(!dispatching)
+        dispatching = true
+        try {
+            var left = 500
+            while (posted.isNotEmpty()) { check(left-- > 0); posted.removeFirst()() }
+        } finally { dispatching = false }
+    }
+    fun advance(ms: Long) {
+        now += ms
+        val due = delayed.filter { it.first <= now }
+        delayed.removeAll(due.toSet())
+        due.sortedBy { it.first }.forEach { post(it.second) }
+        drain()
+    }
+}
+
+private const val A = "SYNTHETIC00000001"
+private const val B = "SYNTHETIC00000002"
+private fun lookup(vin: String) = VehicleReadResponse(ok = true, resolvedVin = vin)
+private fun profile(vin: String) = VehicleReadResponse(ok = true,
+    body = """{"data":{"vehicleInfoVO":[{"vehicleInfo":{"vin":"$vin"}}]}}""")
+private fun location(addr: String) = VehicleReadResponse(ok = true,
+    body = """{"location":{"latitude":39.9,"longitude":116.4,"address":"$addr"}}""")
+private val geoResponse = VehicleReadResponse(ok = true, body = """{"data":{"city":"Synthetic city"}}""")
+
+fun main() {
+    val repo = VehicleRepository()
+    val io = QueuedReadIo()
+    val transport = VehicleReadTransport(repo)
+    fun sync(force: Boolean = false) { transport.sync(io, force); io.drain() }
+    fun reply(callback: Reply, result: VehicleReadResponse) { callback(result); io.drain() }
+
+    sync()
+    val afterLogout = io.last(RESOLVE)
+    afterLogout(lookup(A))
+    io.currentScope = null // The reply is already queued, but Android has not dispatched it.
+    io.drain()
+    check(io.count(PROFILE) == 0 && io.writes.isEmpty())
+    val guestVinReads = io.vinReads
+    sync()
+    check(repo.view.status == Status.IDLE && io.vinReads == guestVinReads)
+
+    io.currentScope = Any()
+    sync()
+    val afterLoginSwitch = io.last(RESOLVE)
+    io.currentScope = Any()
+    sync()
+    reply(afterLoginSwitch, lookup(A))
+    check(io.count(PROFILE) == 0 && io.writes.isEmpty())
+    val liveResolve = io.last(RESOLVE)
+    liveResolve(lookup(A))
+    liveResolve(lookup(B))
+    io.drain()
+    check(io.count(PROFILE) == 1) { "duplicate lookup queued another profile" }
+
+    val oldProfile = io.last(PROFILE)
+    io.selectedVin = B
+    reply(oldProfile, profile(A))
+    check(io.writes.isEmpty() && io.count(LOCATION) == 0)
+    reply(io.last(RESOLVE), lookup(B))
+    val selectedProfile = io.last(PROFILE)
+    selectedProfile(profile(B))
+    selectedProfile(profile(A))
+    io.drain()
+    check(io.writes == listOf(B))
+    check(repo.activeVehicle() == B && io.count(LOCATION) == 1)
+
+    val oldLocation = io.last(LOCATION)
+    val oldSnapshot = io.last(SNAPSHOT)
+    oldLocation(location("first"))
+    oldLocation(location("duplicate"))
+    io.drain()
+    check(repo.view.data.location?.addr == "first" && io.geo.size == 1)
+    val oldGeo = io.geo.single()
+
+    io.selectedVin = A
+    sync()
+    reply(oldSnapshot, VehicleReadResponse(ok = true, body = """{"result":{"onlineTime":123,"mapData":{"V015":{"val":500}}}}"""))
+    reply(oldGeo, geoResponse)
+    check(repo.activeVehicle() == null)
+    check(!repo.view.data.hasData && repo.view.data.address == null)
+    reply(io.last(RESOLVE), lookup(A))
+    reply(io.last(PROFILE), profile(A))
+    val pending = io.last(LOCATION)
+    val lookupCount = io.count(RESOLVE)
+    io.advance(29_999)
+    check(repo.view.status == Status.LOADING)
+    io.advance(1)
+    check(repo.view.status == Status.PARTIAL)
+    reply(pending, location("after-timeout"))
+    check(repo.view.data.location == null && io.geo.size == 1)
+    sync(force = true)
+    check(io.count(RESOLVE) == lookupCount + 1 && repo.view.status == Status.LOADING)
+    reply(io.last(RESOLVE), lookup(A))
+    reply(io.last(PROFILE), profile(A))
+    reply(io.last(LOCATION), location("fresh"))
+    check(repo.view.data.location?.addr == "fresh" && io.geo.size == 2)
+    reply(oldGeo, geoResponse)
+    check(repo.view.data.address == null)
+    val freshGeo = io.geo.last()
+    reply(freshGeo, geoResponse)
+    check(repo.view.data.address?.addr == "Synthetic city")
+    reply(freshGeo, VehicleReadResponse(ok = true, body = """{"data":{"city":"duplicate"}}"""))
+    check(repo.view.data.address?.addr == "Synthetic city")
+    check(io.writes == listOf(B, A, A)) { "Unexpected VIN writes: ${io.writes}" }
+    // Synchronous I/O failure is settled like a failed response. It cannot poison siblings.
+    val brokenIo = QueuedReadIo()
+    val brokenRepo = VehicleRepository()
+    val brokenTransport = VehicleReadTransport(brokenRepo)
+    brokenIo.broken = RESOLVE
+    brokenTransport.sync(brokenIo, false)
+    brokenIo.drain()
+    check(brokenIo.count(PROFILE) == 1)
+    brokenIo.last(PROFILE)(VehicleReadResponse())
+    brokenIo.drain()
+    check(brokenRepo.view.status == Status.FAILED && brokenIo.writes.isEmpty())
+    check(brokenIo.count(SNAPSHOT) == 0)
+
+    brokenIo.broken = SNAPSHOT
+    brokenTransport.sync(brokenIo, true)
+    brokenIo.drain()
+    brokenIo.last(RESOLVE)(lookup(B))
+    brokenIo.drain()
+    brokenIo.last(PROFILE)(profile(B))
+    brokenIo.drain()
+    brokenIo.last(TRIPS)(VehicleReadResponse(ok = true, body = """{"result":[]}"""))
+    brokenIo.drain()
+    check(brokenRepo.view.status == Status.LOADING) { "early trip result closed sibling requests" }
+    brokenIo.last(SNAPSHOT)(VehicleReadResponse(ok = true, body = """{"result":{"mapData":{"V015":{"val":1}}}}"""))
+    brokenIo.last(STATS)(VehicleReadResponse(ok = true, body = """{"data":{"activeDays":0}}"""))
+    brokenIo.last(HISTORY)(VehicleReadResponse())
+    brokenIo.last(WEEK)(VehicleReadResponse())
+    brokenIo.last(LOCATION)(VehicleReadResponse())
+    brokenIo.drain()
+    check(brokenRepo.view.status == Status.PARTIAL && brokenRepo.view.data.stats?.activeDays == 0)
+    check(brokenRepo.view.data.telemetry == null && brokenIo.writes == listOf(B))
+    brokenIo.advance(30_000)
+    check(brokenRepo.view.status == Status.PARTIAL && brokenRepo.view.data.stats?.activeDays == 0)
+
+    println("PASS offline production read transport: account/VIN fences, duplicate callbacks, stale section & geocode, timeout/retry and VIN writes")
+}

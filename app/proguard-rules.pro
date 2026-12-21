@@ -14,3 +14,11 @@
 # okhttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# Exported JNI symbol uses this exact class and method name.
+-keep class com.hqzl.car.RustThemeManifest {
+    static native byte[] normalize(byte[]);
+}
+-keep class com.hqzl.car.RustAppCore {
+    static native <methods>;
+}
