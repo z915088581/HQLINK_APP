@@ -94,7 +94,8 @@ internal object VehicleResponseParser {
             value("V015")?.roundToInt(), value("V536")?.takeIf { it in 0.0..100.0 }?.roundToInt(),
             pct, liters, tireAvg, net?.let { !OFFLINE.containsMatchIn(it) },
             result.optLong("onlineTime", 0L).takeIf { it > 0 },
-        )
+        ).takeIf { it.mileage != null || it.battery != null || it.oilPct != null ||
+            it.oilLiters != null || it.tireAvg != null || it.online != null || it.telemetryUpdatedAtMs != null }
     }
 
     private fun pctOf(liters: Double): Int? =
@@ -141,6 +142,7 @@ internal object VehicleResponseParser {
     fun parseDriveSta(body: String): DriveStats? {
         val d = root(body)?.optJSONObject("data") ?: return null
         return DriveStats(num(d, "activeDays")?.roundToInt(), num(d, "totalMileage")?.roundToInt())
+            .takeIf { it.activeDays != null || it.driveTotalKm != null }
     }
 
     private fun fuelOf(o: JSONObject): Double? {

@@ -17,19 +17,19 @@ REGISTRY = RUST / "registry"
 SOURCES_KOTLIN = (
     "NavigationAction", "ThemeStoreProjection", "ThemeCatalogPolicy", "ThemeImageCachePolicy",
     "ClockPresentation", "UpdatePresentation", "CarouselPolicy", "DrivingOverview", "DrivingSummary",
-    "HqTrip", "VehicleResponseParser", "VehicleRepository", "VehicleReadTransport",
+    "HqTrip", "VehicleResponseParser", "VehicleRepository", "VehicleReadTransport", "VehicleReadHttp",
     "PaletteArgb", "ServiceDisplay", "TelemetryTimePolicy", "ThemeProfiles", "ThemeSelectionPolicy", "VehicleDisplay", "VehicleRefresh",
 )
 NATIVE_ONLY = ("CatalogPolicySmoke", "ImageCachePolicySmoke", "DisplayProjectionSmoke")
-HOST_ONLY = ("VehicleRefreshSmoke", "VehicleReadTransportSmoke")
+HOST_ONLY = ("VehicleRefreshSmoke", "VehicleReadTransportSmoke", "VehicleReadHttpSmoke")
 DUAL = (
     "CarouselPolicySmoke", "DrivingOverviewSmoke", "DrivingSummarySmoke", "PaletteSmoke",
     "ServiceDisplaySmoke", "TelemetryTimeSmoke", "ThemeProfilesSmoke", "ThemeSelectionSmoke", "VehicleDisplaySmoke", "UiPolicyAdapterSmoke",
 )
 
 
-def run(command):
-    subprocess.run([str(x) for x in command], cwd=ROOT, check=True, timeout=600)
+def run(command, *, cwd=ROOT):
+    subprocess.run([str(x) for x in command], cwd=cwd, check=True, timeout=600)
 
 
 def main():
@@ -38,6 +38,7 @@ def main():
     p.add_argument("--jdk", type=Path, required=True)
     p.add_argument("--cargo-target", type=Path, required=True)
     args = p.parse_args()
+    cargo_target = args.cargo_target.resolve()
     suffix = ".exe" if os.name == "nt" else ""
     java, javac = (args.jdk / "bin" / (x + suffix) for x in ("java", "javac"))
     stdlibs = [x for x in args.compiler_classpath.split(os.pathsep)
@@ -49,11 +50,12 @@ def main():
     if len(stdlibs) != 1:
         p.error("Expected exactly one resolved kotlin-stdlib JAR")
     cargo = ["cargo", "test", "--locked", "--manifest-path", RUST / "Cargo.toml",
-             "--target-dir", args.cargo_target]
-    run(cargo)
+             "--target-dir", cargo_target]
+    # The manifest path does not affect rustup selection; its CWD does.
+    run(cargo, cwd=RUST)
     cargo[1] = "build"
-    run(cargo)
-    native = args.cargo_target / "debug"
+    run(cargo, cwd=RUST)
+    native = cargo_target / "debug"
     with tempfile.TemporaryDirectory(prefix="hq-rust-host-") as temp:
         out, empty = Path(temp) / "classes", Path(temp) / "empty"
         out.mkdir()

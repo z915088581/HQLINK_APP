@@ -5,6 +5,8 @@ import com.hqzl.car.VehicleRefresh.Section
 import com.hqzl.car.VehicleRefresh.Status
 import com.hqzl.car.VehicleResponseParser as Parser
 
+internal const val UNKNOWN_TRIP_PLACE = "未知地点"
+
 /** Immutable latest-successful state per independently fetched section. */
 internal data class VehicleReadData(
     val profile: Parser.VehicleInfo? = null,
@@ -17,7 +19,14 @@ internal data class VehicleReadData(
     val week: Parser.DriveWeek? = null,
     val trips: List<HqTrip>? = null,
     val tripPlaces: Map<String, String> = emptyMap(),
+    val pendingTripPlaces: Set<String> = emptySet(),
 ) {
+    fun tripPlaceLabel(key: String?): String = when {
+        key == null -> "未记录位置"
+        key in pendingTripPlaces -> "解析中…"
+        else -> tripPlaces[key] ?: UNKNOWN_TRIP_PLACE
+    }
+
     val driveTotalKm get() = history?.driveTotalKm ?: stats?.driveTotalKm
     val avgFuel get() = history?.avgFuel ?: week?.avgFuel
     val avgSpeed get() = history?.avgSpeed ?: week?.avgSpeed
@@ -30,7 +39,11 @@ internal data class VehicleReadView(
     val retained: Set<Section> = emptySet(),
     val scope: Any? = null,
 ) {
+    val canRetryTripPlaces get() = status == Status.CURRENT &&
+        data.tripPlaces.any { (key, name) -> name == UNKNOWN_TRIP_PLACE && key !in data.pendingTripPlaces }
+
     val notice: String? get() = when (status) {
+        Status.CURRENT -> if (canRetryTripPlaces) "部分行程地点未解析" else null
         Status.PARTIAL -> if (retained.isNotEmpty()) "部分数据未更新，保留上次结果" else "部分车辆数据未同步"
         Status.FAILED -> if (retained.isNotEmpty()) "刷新失败，显示上次车辆数据" else "未能同步车辆数据"
         Status.LOADING -> if (data.hasData) "正在刷新，暂显示已取得的数据" else null
@@ -63,6 +76,7 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         scopeChanged(scope)
         return refresh.begin(scope, force)?.also {
             vehicleChosen = false
+            if (data.pendingTripPlaces.isNotEmpty()) data = data.copy(pendingTripPlaces = emptySet())
             retained.clear()
             publish(view)
         }
@@ -129,13 +143,27 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         publish(view)
     }
 
+    fun beginTripPlace(batch: Batch, key: String): Boolean {
+        if (!accepts(batch) || key in data.pendingTripPlaces ||
+            data.trips?.any { it.startKey == key || it.endKey == key } != true
+        ) return false
+        val cached = data.tripPlaces[key]
+        if (cached != null && cached != UNKNOWN_TRIP_PLACE) return false
+        data = data.copy(pendingTripPlaces = data.pendingTripPlaces + key)
+        publish(view)
+        return true
+    }
+
     fun place(batch: Batch, key: String, body: String?) {
-        if (!accepts(batch) || data.trips?.any { it.startKey == key || it.endKey == key } != true) return
-        val address = body?.let(Parser::parseRegeo)
+        if (!accepts(batch) || key !in data.pendingTripPlaces) return
+        val address = body?.let(Parser::parseRegeo)?.takeIf { it.addr.isNotEmpty() }
         val name = address?.title?.takeIf { it.isNotEmpty() }
             ?: address?.addr?.substringAfterLast(" · ")?.takeIf { it.isNotEmpty() }
         // Cache the UI placeholder for this view; the next refresh may retry it.
-        data = data.copy(tripPlaces = data.tripPlaces + (key to (name ?: "未知地点")))
+        data = data.copy(
+            tripPlaces = data.tripPlaces + (key to (name ?: UNKNOWN_TRIP_PLACE)),
+            pendingTripPlaces = data.pendingTripPlaces - key,
+        )
         publish(view)
     }
 
@@ -143,6 +171,12 @@ internal class VehicleRepository(private val publish: (VehicleReadView) -> Unit 
         val unfinished = Section.entries.filterNot { refresh.finished(it) }
         if (!refresh.timeout(batch)) return
         retained += unfinished.filter(::hasPrior)
+        if (data.pendingTripPlaces.isNotEmpty()) {
+            data = data.copy(
+                tripPlaces = data.tripPlaces + data.pendingTripPlaces.associateWith { UNKNOWN_TRIP_PLACE },
+                pendingTripPlaces = emptySet(),
+            )
+        }
         publish(view)
     }
 

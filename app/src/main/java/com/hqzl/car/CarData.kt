@@ -35,7 +35,8 @@ object HqCar {
     val loading get() = readView.status == VehicleRefresh.Status.LOADING
     internal val syncNotice get() = if (isGuest) null else readView.notice
     internal val canRetrySync get() = !isGuest &&
-        (readView.status == VehicleRefresh.Status.FAILED || readView.status == VehicleRefresh.Status.PARTIAL)
+        (readView.status == VehicleRefresh.Status.FAILED || readView.status == VehicleRefresh.Status.PARTIAL ||
+            readView.canRetryTripPlaces)
     private val modelFull get() = current.profile?.modelFull.orEmpty()
     val seriesName get() = current.profile?.seriesName.orEmpty()
     val yearTrim get() = current.profile?.yearTrim.orEmpty()
@@ -59,7 +60,6 @@ object HqCar {
     private val avgFuel get() = current.avgFuel
     private val avgSpeed get() = current.avgSpeed
     private val trips get() = current.trips.orEmpty()
-    private val tripPlaces get() = current.tripPlaces
     private val isGuest get() = !HqAccount.loggedIn
 
     /* ---------------- 展示属性（未登录 = 原演示值，登录 = 真实值/—） ---------------- */
@@ -172,10 +172,7 @@ object HqCar {
     val nowPeriod: String get() = if (isGuest) "近 7 天" else "本周"
 
     /* ---------------- 行程辅助 ---------------- */
-    fun placeOf(key: String?): String {
-        if (key == null) return "未记录位置"
-        return tripPlaces[key] ?: "解析中…"
-    }
+    fun placeOf(key: String?): String = current.tripPlaceLabel(key)
 
     internal class DriveSnapshot(val summary: DrivingSummary, val source: List<HqTrip>, val zone: ZoneId)
     private data class DriveCache(

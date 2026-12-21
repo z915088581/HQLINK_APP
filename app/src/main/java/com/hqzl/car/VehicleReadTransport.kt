@@ -90,17 +90,19 @@ internal class VehicleReadTransport(private val repository: VehicleRepository) {
                 }
             }
         }
-        fun lookupGeo(lat: Double, lng: Double, callback: (String?) -> Unit) {
+        fun lookupGeo(lat: Double, lng: Double, timeoutMs: Long? = null, callback: (String?) -> Unit) {
             val (x, y) = wgs2gcj(lat, lng)
             var delivered = false
-            val apply: (VehicleReadResponse) -> Unit = { result ->
-                io.post {
-                    if (!delivered && valid() && io.vin() == repository.activeVehicle()) {
-                        delivered = true
-                        callback(result.body.takeIf { result.ok })
-                    }
+            fun complete(body: String?) {
+                if (!delivered && valid() && io.vin() == repository.activeVehicle()) {
+                    delivered = true
+                    callback(body)
                 }
             }
+            val apply: (VehicleReadResponse) -> Unit = { result ->
+                io.post { complete(result.body.takeIf { result.ok }) }
+            }
+            if (timeoutMs != null) io.postDelayed(timeoutMs) { complete(null) }
             try { io.reverseGeocode(String.format(Locale.US, "%.6f", x), String.format(Locale.US, "%.6f", y), apply) }
             catch (_: RuntimeException) { apply(VehicleReadResponse()) }
         }
@@ -149,9 +151,10 @@ internal class VehicleReadTransport(private val repository: VehicleRepository) {
                             val seen = hashSetOf<String>()
                             fun place(key: String?, point: VehicleResponseParser.Coordinates?) {
                                 if (key == null || point == null || !seen.add(key)) return
-                                val cached = repository.view.data.tripPlaces[key]
-                                if (cached != null && cached != "未知地点") return
-                                lookupGeo(point.lat, point.lng) { repository.place(batch, key, it) }
+                                if (!repository.beginTripPlace(batch, key)) return
+                                lookupGeo(point.lat, point.lng, timeoutMs = 15_000L) {
+                                    repository.place(batch, key, it)
+                                }
                             }
                             for (entry in recentTripPlaces(derived.trips, io.nowMillis())) {
                                 place(entry.trip.startKey, entry.start)

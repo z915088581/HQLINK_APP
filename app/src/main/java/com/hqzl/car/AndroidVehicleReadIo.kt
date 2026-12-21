@@ -19,7 +19,11 @@ internal class AndroidVehicleReadIo(private val app: Context, private val main: 
     override fun nowMillis(): Long = System.currentTimeMillis()
 
     override fun request(endpoint: VehicleReadEndpoint, callback: (VehicleReadResponse) -> Unit) {
-        val cb = Api.Cb { callback(VehicleReadResponse(it.ok, it.body.orEmpty(), it.resolvedVehicleVin.orEmpty())) }
+        val cb = Api.Cb {
+            callback(VehicleReadHttp.response(
+                endpoint, it.code, it.body.orEmpty(), it.ok, it.sessionExpired, it.resolvedVehicleVin.orEmpty(),
+            ))
+        }
         when (endpoint) {
             VehicleReadEndpoint.RESOLVE -> Api.resolveVin(app, cb)
             VehicleReadEndpoint.PROFILE -> Api.vehicleInfo(app, cb)

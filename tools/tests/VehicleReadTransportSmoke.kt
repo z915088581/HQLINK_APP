@@ -62,7 +62,64 @@ private fun location(addr: String) = VehicleReadResponse(ok = true,
     body = """{"location":{"latitude":39.9,"longitude":116.4,"address":"$addr"}}""")
 private val geoResponse = VehicleReadResponse(ok = true, body = """{"data":{"city":"Synthetic city"}}""")
 
+private fun tripAddressTimeouts() {
+    for (settlePrimary in listOf(true, false)) {
+        val repo = VehicleRepository()
+        val io = QueuedReadIo()
+        val transport = VehicleReadTransport(repo)
+        fun reply(callback: Reply, result: VehicleReadResponse) { callback(result); io.drain() }
+        fun reply(endpoint: VehicleReadEndpoint, body: String) =
+            reply(io.last(endpoint), VehicleReadResponse(ok = true, body = body))
+        fun discover(force: Boolean) {
+            transport.sync(io, force); io.drain()
+            reply(io.last(RESOLVE), lookup(A))
+            reply(io.last(PROFILE), profile(A))
+        }
+        fun trips() = reply(TRIPS, """{"result":[{"startTime":1799999990000,"travelOdograph":4,"startlatitude":39.9,"startlongitude":116.4,"endlatitude":39.8,"endlongitude":116.3}]}""")
+        fun settle() {
+            reply(SNAPSHOT, """{"result":{"mapData":{"V015":{"val":500}}}}""")
+            reply(STATS, """{"data":{"activeDays":1}}""")
+            reply(HISTORY, """{"result":{"score":90}}""")
+            reply(WEEK, """{"result":{"travelOdograph":4}}""")
+            reply(io.last(LOCATION), location("known"))
+        }
+        discover(false)
+        if (!settlePrimary) io.advance(25_000)
+        trips()
+        val trip = repo.view.data.trips!!.single()
+        val start = checkNotNull(trip.startKey)
+        val end = checkNotNull(trip.endKey)
+        fun label(key: String) = repo.view.data.tripPlaceLabel(key)
+        check(io.geo.size == 2 && label(start) == "解析中…" && label(end) == "解析中…")
+        val late = io.geo[1]
+        reply(io.geo[0], geoResponse)
+        if (settlePrimary) settle()
+        check(repo.view.status == if (settlePrimary) Status.CURRENT else Status.LOADING)
+        io.advance(if (settlePrimary) 14_999 else 4_999)
+        check(label(start) == "Synthetic city" && label(end) == "解析中…")
+        io.advance(1)
+        check(label(start) == "Synthetic city" && label(end) == UNKNOWN_TRIP_PLACE)
+        check(repo.view.data.pendingTripPlaces.isEmpty())
+        check(repo.view.status == if (settlePrimary) Status.CURRENT else Status.PARTIAL)
+        check(!settlePrimary || (repo.view.canRetryTripPlaces && repo.view.notice != null))
+        reply(late, geoResponse) // Timed-out callbacks cannot rescue or overwrite a label.
+        check(label(end) == UNKNOWN_TRIP_PLACE)
+
+        discover(true)
+        val beforeRetry = io.geo.size
+        trips()
+        check(io.geo.size == beforeRetry + 1 && label(start) == "Synthetic city" && label(end) == "解析中…")
+        reply(late, geoResponse) // Still fenced when the same key is pending in a newer batch.
+        if (!settlePrimary) io.advance(10_000) // The previous batch's timer fires before the new one.
+        check(label(end) == "解析中…")
+        reply(io.geo.last(), VehicleReadResponse(ok = true, body = """{"data":{"city":"Retried city"}}"""))
+        io.advance(15_000)
+        check(label(end) == "Retried city" && repo.view.data.pendingTripPlaces.isEmpty())
+    }
+}
+
 fun main() {
+    tripAddressTimeouts()
     val repo = VehicleRepository()
     val io = QueuedReadIo()
     val transport = VehicleReadTransport(repo)

@@ -84,9 +84,10 @@ const val THEME_BASE_URL = "https://你的域名/themes"
 
 环境要求：Android Studio / JDK 17 / Android SDK 35（含 Build Tools 35.0.0）、Python 3、Rustup（Cargo 必须在 PATH）、Android NDK 28.2.13676358（r28c）。Gradle Wrapper 固定为 8.9，Rust 工具链固定为 1.85.1。
 
-首次构建，用 SDK Manager 安装该版本 NDK（或 `sdkmanager "ndk;28.2.13676358"`），设置 `ANDROID_HOME`；也可以用 `ANDROID_NDK_HOME` 明确指定 NDK 目录。安装 Rust Android 目标：
+首次构建，用 SDK Manager 安装该版本 NDK（或 `sdkmanager "ndk;28.2.13676358"`），设置 `ANDROID_HOME`；也可以用 `ANDROID_NDK_HOME` 明确指定 NDK 目录。安装 Rust 工具链及 Android 目标：
 
 ```bash
+rustup toolchain install 1.85.1 --profile minimal
 rustup target add --toolchain 1.85.1 aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
 ```
 
