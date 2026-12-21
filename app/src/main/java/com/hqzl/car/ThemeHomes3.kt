@@ -83,7 +83,7 @@ fun THDawn1(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(Triple("电量", HqCar.batteryText, "%"), Triple("油量", HqCar.oilPctText, "%"), Triple("车外", HqCar.outsideTempText, "°C")).forEach { (k, v, u) ->
+            listOf(Triple("电量", HqCar.batteryText, HqCar.batteryUnit), Triple("油量", HqCar.oilPctText, HqCar.oilPctUnit), Triple("车外", HqCar.outsideTempText, "°C")).forEach { (k, v, u) ->
                 TH3DarkGlass(Modifier.weight(1f), 18.dp) {
                     Column(Modifier.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(k, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -144,7 +144,7 @@ fun THDawnR(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(Triple("电量", HqCar.batteryText, "%"), Triple("油量", HqCar.oilPctText, "%"), Triple("胎压", HqCar.tireText, "bar")).forEach { (k, v, u) ->
+            listOf(Triple("电量", HqCar.batteryText, HqCar.batteryUnit), Triple("油量", HqCar.oilPctText, HqCar.oilPctUnit), Triple("胎压", HqCar.tireText, HqCar.tireUnit)).forEach { (k, v, u) ->
                 TH3DarkGlass(Modifier.weight(1f), 18.dp) {
                     Column(Modifier.padding(14.dp)) {
                         Text(k, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -188,11 +188,11 @@ fun THDawn0(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp), verticalAlignment = Alignment.CenterVertically) {
-            THStatMini(Modifier.weight(1f).background(androidx.compose.ui.graphics.Color.Transparent), "电量", HqCar.batteryText, "%")
+            THStatMini(Modifier.weight(1f).background(androidx.compose.ui.graphics.Color.Transparent), "电量", HqCar.batteryText, HqCar.batteryUnit)
             Box(Modifier.width(1.dp).height(30.dp).background(Color(0x22FFFFFF)))
-            THStatMini(Modifier.weight(1f), "油量", HqCar.oilPctText, "%")
+            THStatMini(Modifier.weight(1f), "油量", HqCar.oilPctText, HqCar.oilPctUnit)
             Box(Modifier.width(1.dp).height(30.dp).background(Color(0x22FFFFFF)))
-            THStatMini(Modifier.weight(1f), "续航", HqCar.rangeText, "km")
+            THStatMini(Modifier.weight(1f), "续航", HqCar.rangeText, HqCar.rangeUnit)
         }
         Spacer(Modifier.height(16.dp))
         LockSlider(locked) { locked = !locked }
@@ -352,9 +352,9 @@ fun THStrip(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            THStripCard("续航里程", HqCar.rangeText, "km", HqCar.rangeFrac, "电量 ${HqCar.batteryPct} · 油量 ${HqCar.oilPctPct}") { onOpen("drive") }
+            THStripCard("续航里程", HqCar.rangeText, HqCar.rangeUnit, HqCar.rangeFrac, "电量 ${HqCar.batteryPct} · 油量 ${HqCar.oilPctPct}") { onOpen("drive") }
             THStripCard("本周里程", HqCar.weekKmText, "km", (HqCar.weekKmInt / 300f).coerceIn(0.03f, 1f), "日均 ${String.format(java.util.Locale.US, "%.1f", HqCar.weekAvgKm)} km") { onOpen("drive") }
-            THStripCard("机油寿命", HqCar.oilLifeText, "%", if (HqAccount.loggedIn) 0.02f else 0.72f, HqCar.maintDistLine) { onOpen("plan") }
+            THStripCard("机油寿命", HqCar.oilLifeText, HqCar.serviceDisplay().oilUnit, HqCar.serviceDisplay().oilFraction, HqCar.maintDistLine) { onOpen("plan") }
         }
         Spacer(Modifier.height(14.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp) {

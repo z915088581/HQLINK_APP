@@ -1,10 +1,9 @@
 NOTICE
 
 1. 红旗（Hongqi）、红旗 H5 等名称、标识及相关车型外观设计归其权利人所有。
-2. app/src/main/assets/classic/www/h5.glb、app/src/main/assets/classic/www/car360/ 下的车型渲染图、paint_mask.png、paint/、img/、cloud/themes/bg/、cloud/themes/thumb/ 等车型渲染与主题视觉素材仅作为演示/学习素材，版权归原权利人所有，不属于 MIT License 授权范围；如权利人提出异议，请自行替换或删除。
+2. app/src/main/assets/www/img/、app/src/main/assets/native/、app/src/main/assets/themes/、cloud/themes/bg/、cloud/themes/thumb/ 中的车型渲染图和主题素材仅作为演示/学习素材，版权归原权利人所有，不属于 MIT License 授权范围。
 3. app/src/main/assets/client.p12 不在开源仓库中提供，请使用合法途径获得的证书。
 4. 第三方组件：
    - Jetpack Compose / AndroidX — Apache License 2.0
    - OkHttp / Okio — Apache License 2.0
-   - Three.js / GLTFLoader — MIT License
    - ZXing core — Apache License 2.0

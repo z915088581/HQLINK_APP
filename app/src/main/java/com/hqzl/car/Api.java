@@ -59,6 +59,8 @@ public class Api {
         public boolean ok;
         public String error = "";
         public boolean sessionExpired;
+        // Lookup result only; the read-side coordinator decides whether it still owns this response.
+        String resolvedVehicleVin = "";
     }
 
     public interface Cb {
@@ -647,7 +649,7 @@ public class Api {
         return "";
     }
 
-    /** 从官方当前账号车辆列表解析并保存真实 VIN（修复同步码换车后仍用默认旧 VIN 导致「VIN码错误」）。 */
+    /** 从当前账号车辆列表读取 VIN。这里不写偏好，避免旧会话回调改写当前车辆。 */
     public static void resolveVin(Context c, Cb cb) {
         try {
             final String kid = kcId(c);
@@ -677,7 +679,7 @@ public class Api {
                         }
                     } catch (Exception ignored) {}
                 }
-                if (!found.isEmpty()) { setVin(c, found); out.ok = true; out.error = null; } else { out.ok = false; }
+                if (!found.isEmpty()) { out.resolvedVehicleVin = found; out.ok = true; out.error = null; } else { out.ok = false; }
                 cb.onResult(out);
             });
         } catch (Exception e) {
@@ -796,24 +798,7 @@ public class Api {
         try {
             String url = HOST + "/fusionLayer/ownership/queryDefaultVinByUserId?aid=" + aid(c) + "&token=" + token(c);
             Request req = headers(c, url).addHeader("Content-Type", "application/json").get().build();
-            exec(c, req, r -> {
-                if (r.ok && r.body != null) {
-                    try {
-                        JSONObject o = new JSONObject(r.body);
-                        JSONObject d = o.optJSONObject("data");
-                        org.json.JSONArray vo = d != null ? d.optJSONArray("vehicleInfoVO") : null;
-                        if (vo != null) {
-                            for (int i = 0; i < vo.length(); i++) {
-                                JSONObject item = vo.optJSONObject(i);
-                                JSONObject vi = item != null ? item.optJSONObject("vehicleInfo") : null;
-                                String v = vi != null ? vi.optString("vin", "").trim() : "";
-                                if (v.length() == 17) { setVin(c, v); break; }
-                            }
-                        }
-                    } catch (Exception ignored) {}
-                }
-                cb.onResult(r);
-            });
+            exec(c, req, cb);
         } catch (Exception e) {
             Result r = new Result();
             r.error = e.toString();

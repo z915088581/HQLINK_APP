@@ -47,60 +47,10 @@ import androidx.compose.ui.unit.sp
    第一批：天空系 15 套（m2 通透天空保留原 HomeSky 作为基准）
    ============================================================ */
 
-fun themeCustomStyle(id: String): String? = when (id) {
-    "sky2" -> "海岸时钟"
-    "sky3" -> "晴空测距"
-    "sky4" -> "暮色画廊"
-    "mist" -> "晨雾时钟"
-    "snow" -> "极简雪原"
-    "e" -> "奶油红标"
-    "door1" -> "车门状态"
-    "status1" -> "车况仪表"
-    "lock1" -> "出发一键"
-    "allctrl1" -> "控制中心"
-    "mine1" -> "个人中心"
-    "drive1" -> "数据图表"
-    "archive1" -> "车辆档案"
-    "plan1" -> "保养计划"
-    "svc" -> "服务宫格"
-    "c" -> "蓝图网格"
-    "j" -> "通勤卡"
-    "n" -> "能量流"
-    "f" -> "夜航HUD"
-    "a" -> "暗夜红标"
-    "h" -> "墨绿金"
-    "m" -> "鎏金仪表"
-    "dawn1" -> "晨曦里程"
-    "dawn_r" -> "晨曦·车先"
-    "dawn0" -> "晨光对称"
-    "aurora" -> "极光模式"
-    "_dbg_right" -> "右置主视觉"
-    "_dbg_strip" -> "横条卡片"
-    "mag1" -> "留白封面"
-    "mag2" -> "拼贴手账"
-    "mag3" -> "立轴长卷"
-    "night" -> "夜宴夜刊"
-    "b" -> "柔粉圆卡"
-    "d" -> "红黑海报"
-    "g" -> "暖橙卡片流"
-    "i" -> "红标极简"
-    "k" -> "铜色账本"
-    "l" -> "红幕剧照"
-    "o" -> "橙意清单"
-    "p" -> "玫瑰仪表"
-    else -> null
-}
-
-fun themeCustomDock(id: String): String? = when (id) {
-    "sky2", "mist", "door1", "status1" -> "round"
-    "sky3", "snow", "plan1", "archive1" -> "text"
-    else -> null
-}
-
 /** 逐套自定义首页：命中则渲染并返回 true */
 @Composable
-fun ThemeCustomHome(id: String, onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit): Boolean {
-    when (id) {
+internal fun ThemeCustomHome(layoutKey: String, onOpen: (String) -> Unit): Boolean {
+    when (layoutKey) {
         "sky2" -> THSky2(onOpen)
         "sky3" -> THSky3(onOpen)
         "sky4" -> THSky4(onOpen)
@@ -356,16 +306,16 @@ fun THSky3(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(8.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-                THGaugeRow("续航里程", HqCar.rangeText, " km", HqCar.rangeFrac)
+                THGaugeRow("续航里程", HqCar.rangeText, HqCar.rangeUnit.let { if (it.isEmpty()) it else " $it" }, HqCar.rangeFrac)
                 Spacer(Modifier.height(14.dp))
-                THGaugeRow("剩余电量", HqCar.batteryText, "%", HqCar.batteryFrac)
+                THGaugeRow("剩余电量", HqCar.batteryText, HqCar.batteryUnit, HqCar.batteryFrac)
                 Spacer(Modifier.height(14.dp))
-                THGaugeRow("剩余油量", HqCar.oilPctText, "%", HqCar.oilPctFrac)
+                THGaugeRow("剩余油量", HqCar.oilPctText, HqCar.oilPctUnit, HqCar.oilPctFrac)
             }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-            THStatMini(Modifier.weight(1f), "胎压", HqCar.tireText, "bar")
+            THStatMini(Modifier.weight(1f), "胎压", HqCar.tireText, HqCar.tireUnit)
             Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
             THStatMini(Modifier.weight(1f), "车内", HqCar.cabinTempText, "°C")
             Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
@@ -466,11 +416,11 @@ fun THSky4(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(14.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp) {
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                THStatMini(Modifier.weight(1f), "电量", HqCar.batteryText, "%")
+                THStatMini(Modifier.weight(1f), "电量", HqCar.batteryText, HqCar.batteryUnit)
                 Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
-                THStatMini(Modifier.weight(1f), "油量", HqCar.oilPctText, "%")
+                THStatMini(Modifier.weight(1f), "油量", HqCar.oilPctText, HqCar.oilPctUnit)
                 Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
-                THStatMini(Modifier.weight(1f), "胎压", HqCar.tireText, "bar")
+                THStatMini(Modifier.weight(1f), "胎压", HqCar.tireText, HqCar.tireUnit)
             }
         }
         Spacer(Modifier.height(130.dp))
@@ -615,11 +565,11 @@ fun THE(onOpen: (String) -> Unit) {
                 }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                THEMetric(Modifier.weight(1f), "续航", HqCar.rangeText, "km")
+                THEMetric(Modifier.weight(1f), "续航", HqCar.rangeText, HqCar.rangeUnit)
                 Box(Modifier.width(1.dp).height(26.dp).background(line))
-                THEMetric(Modifier.weight(1f), "电量", HqCar.batteryText, "%")
+                THEMetric(Modifier.weight(1f), "电量", HqCar.batteryText, HqCar.batteryUnit)
                 Box(Modifier.width(1.dp).height(26.dp).background(line))
-                THEMetric(Modifier.weight(1f), "油量", HqCar.oilPctText, "%")
+                THEMetric(Modifier.weight(1f), "油量", HqCar.oilPctText, HqCar.oilPctUnit)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -764,7 +714,7 @@ fun THStatus1(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(Triple("胎压", HqCar.tireText, "bar"), Triple("油量", HqCar.oilPctText, "%"), Triple("续航", HqCar.rangeText, "km")).forEach { (k, v, u) ->
+            listOf(Triple("胎压", HqCar.tireText, HqCar.tireUnit), Triple("油量", HqCar.oilPctText, HqCar.oilPctUnit), Triple("续航", HqCar.rangeText, HqCar.rangeUnit)).forEach { (k, v, u) ->
                 THGlass(Modifier.weight(1f), 20.dp, 0.8f) {
                     Column(Modifier.padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(k, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -786,7 +736,7 @@ fun THStatus1(onOpen: (String) -> Unit) {
                     Triple("车窗", "未关", Color(0xFFE5484D))
                 ) else listOf(
                     Triple("车辆状态", HqCar.carHealth, if (HqCar.carHealth == "正常") Green else Color(0xFFFF9F0A)),
-                    Triple("胎压监测", if (HqCar.tireAvg != null) "${HqCar.tireText} bar" else "—", if (HqCar.tireAvg != null) Green else Ink3),
+                    Triple("胎压监测", HqCar.tireBar, if (HqCar.tireUnit.isNotEmpty()) Green else Ink3),
                     Triple("在线状态", HqCar.onlineShort, if (HqCar.onlineColorGreen) Green else Color(0xFFE5484D))
                 )
                 hr.forEach { (n, s, c) -> THHealthRow(n, s, c) }
@@ -1043,17 +993,9 @@ fun THMine1(onOpen: (String) -> Unit) {
 @Composable
 fun THDrive1(onOpen: (String) -> Unit) {
     var period by remember { mutableStateOf(0) }
-    val sets = listOf(
-        HqCar.weekBars,
-        if (HqAccount.loggedIn) HqCar.weekBars else listOf(0.55f, 0.42f, 0.78f, 0.66f, 0.9f, 0.3f, 0.58f),
-        if (HqAccount.loggedIn) HqCar.weekBars else listOf(0.62f, 0.74f, 0.48f, 0.85f, 0.7f, 0.52f, 0.38f)
-    )
-    val labels = listOf(
-        HqCar.weekDaysLabel,
-        listOf("W1", "W2", "W3", "W4", "W5", "W6", "W7"),
-        listOf("1月", "2月", "3月", "4月", "5月", "6月", "7月")
-    )
-    val totals = listOf(HqCar.weekKmText, HqCar.monthKmText, HqCar.yearKmText)
+    val summary = HqCar.driving()
+    val overview = HqCar.overview()
+    val panel = drivingPeriodPanel(period, summary, overview)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1070,52 +1012,62 @@ fun THDrive1(onOpen: (String) -> Unit) {
                 }
             }
         }
+        if (summary.guest) {
+            Text("游客演示 · 非实车数据", color = Ink2, fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        }
         Spacer(Modifier.height(12.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp, 0.8f) {
             Column(Modifier.padding(18.dp)) {
-                Text(listOf("本周里程", "本月里程", "本年里程")[period], color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(panel.title, color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(3.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(totals[period], color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
-                    Text(" km", color = Ink2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    Text(panel.total, color = Ink, fontSize = 34.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
+                    if (panel.total != "—") Text(" km", color = Ink2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
                 Spacer(Modifier.height(14.dp))
-                val acc = Gold
-                Canvas(Modifier.fillMaxWidth().height(132.dp)) {
-                    val data = sets[period]
-                    val n = data.size
-                    val slot = size.width / n
-                    val bw = slot * 0.4f
-                    val maxH = size.height - 6.dp.toPx()
-                    for (i in 0 until n) {
-                        val h = (data[i] * maxH).coerceAtLeast(bw * 0.6f)
-                        val x = slot * i + (slot - bw) / 2
-                        val isMax = data[i] == data.maxOrNull()
-                        drawRoundRect(
-                            color = if (isMax) acc else acc.copy(alpha = 0.32f),
-                            topLeft = Offset(x, size.height - h), size = Size(bw, h),
-                            cornerRadius = CornerRadius(bw / 2, bw / 2)
-                        )
+                if (panel.emptyNote != null) {
+                    Box(Modifier.fillMaxWidth().height(132.dp), contentAlignment = Alignment.Center) {
+                        Text(panel.emptyNote, color = Ink2, fontSize = 13.sp)
                     }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    labels[period].forEach { Text(it, color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium) }
+                } else {
+                    val acc = Gold
+                    Canvas(Modifier.fillMaxWidth().height(132.dp)) {
+                        val data = panel.bars
+                        val n = data.size
+                        val slot = size.width / n
+                        val bw = slot * 0.4f
+                        val maxH = size.height - 6.dp.toPx()
+                        for (i in 0 until n) {
+                            val h = (data[i] * maxH).coerceAtLeast(bw * 0.6f)
+                            val x = slot * i + (slot - bw) / 2
+                            val isMax = data[i] == data.maxOrNull()
+                            drawRoundRect(
+                                color = if (isMax) acc else acc.copy(alpha = 0.32f),
+                                topLeft = Offset(x, size.height - h), size = Size(bw, h),
+                                cornerRadius = CornerRadius(bw / 2, bw / 2)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        panel.labels.forEach { Text(it, color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium) }
+                    }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                THHealthRow("总里程", HqCar.mileageKm, Gold)
-                THHealthRow("平均电耗", "${HqCar.elecAvgText} kWh/100km", Gold)
-                THHealthRow("平均车速", "${HqCar.avgSpeedText} km/h", Gold)
+                THHealthRow("累计里程", overview.mileageLabel, Gold)
+                THHealthRow("平均电耗", overview.electricLabel, Gold)
+                THHealthRow("平均车速", overview.speedLabel, Gold)
             }
         }
         Spacer(Modifier.height(12.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                THRing(Modifier, HqCar.scoreFrac, HqCar.scoreText, "安全分")
+                THRing(Modifier, overview.scoreFrac, overview.scoreText, "安全分")
                 Spacer(Modifier.width(18.dp))
                 Column(Modifier.weight(1f)) {
                     Text("综合驾驶评分", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -1187,12 +1139,14 @@ internal fun THDocRow(k: String, v: String, last: Boolean = false) {
    ============================================================ */
 @Composable
 fun THPlan1(onOpen: (String) -> Unit) {
+    val service = HqCar.serviceDisplay()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(18.dp))
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             Text("红旗 LINK", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
             Spacer(Modifier.height(3.dp))
             Text("保养计划", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.6).sp)
+            Text(service.planNote, color = Ink2, fontSize = 11.sp)
         }
         Spacer(Modifier.height(14.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp, 0.82f) {
@@ -1201,25 +1155,25 @@ fun THPlan1(onOpen: (String) -> Unit) {
                     Text("距离下次保养", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text(HqCar.maintLeftText, color = Ink, fontSize = 38.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
-                        Text(" km", color = Ink2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 7.dp))
+                        Text(service.remainingText, color = Ink, fontSize = 38.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
+                        if (service.remainingKm != null) Text(" km", color = Ink2, fontSize = 12.sp, modifier = Modifier.padding(bottom = 7.dp))
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text(if (HqAccount.loggedIn) (if (HqCar.maintLeftText == "—") "保养数据暂未接入云端" else "距下次保养还剩 ${HqCar.maintLeftText} km") else "预计 2027-03 前完成", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(service.completionNote, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
-                THRing(Modifier, if (HqAccount.loggedIn) 0f else 0.72f, if (HqAccount.loggedIn) "—" else "72%", "机油寿命")
+                THRing(Modifier, service.oilFraction, service.oilLabel, "机油寿命")
             }
         }
         Spacer(Modifier.height(12.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.82f) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                if (HqAccount.loggedIn) {
-                    THHealthRow("机油机滤", if (HqCar.maintLeftText == "—") "—" else "剩余 ${HqCar.maintLeftText} km", if (HqCar.maintLeftText == "—") Ink3 else Green)
+                if (!service.guest) {
+                    THHealthRow("机油机滤", "—", Ink3)
                     THHealthRow("空调滤芯", "—", Ink3)
                     THHealthRow("刹车片", "—", Ink3)
                 } else {
-                    THHealthRow("机油机滤", "剩余 4,300 km", Green)
-                    THHealthRow("空调滤芯", "剩余 1,200 km", Color(0xFFFF9F0A))
+                    THHealthRow("机油机滤", service.remainingLine, Green)
+                    THHealthRow("空调滤芯", service.cabinFilterLine, Color(0xFFFF9F0A))
                     THHealthRow("刹车片", "需检查", Color(0xFFE5484D))
                 }
             }
@@ -1286,7 +1240,7 @@ fun THSvc(onOpen: (String) -> Unit) {
             Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp)) {
                 Text("预约保养 · 上门取送车", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
-                Text(if (HqAccount.loggedIn) (if (HqCar.maintLeftText == "—") "在线预约保养，点击进入 ›" else "剩余 ${HqCar.maintLeftText} km 需保养，点击预约 ›") else "剩余 4,300 km 需保养，点击预约 ›", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text(if (HqCar.serviceDisplay().guest) "${HqCar.maintLine} 需保养，查看计划 ›" else "查看保养计划 ›", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
         Spacer(Modifier.height(130.dp))

@@ -9,68 +9,52 @@ import android.os.ParcelFileDescriptor;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.util.List;
+import java.util.regex.Pattern;
 
-/** 把下载好的 update.apk 通过 content:// 临时授权给系统安装器读取（Android 7+ 禁止 file://）。 */
+/** 只允许系统安装器按 URI 读取一个已经暂存的 APK。 */
 public class ApkProvider extends ContentProvider {
     public static final String AUTHORITY = "com.yumi.hqlink.apkfile";
-    public static final String FILE_NAME = "update.apk";
+    private static final Pattern STAGED_NAME =
+            Pattern.compile("update-[1-9][0-9]{0,18}-[a-f0-9-]{36}\\.apk");
 
-    public static File file(Context c) {
-        File d = c.getExternalFilesDir("apk");
-        if (d == null) d = new File(c.getFilesDir(), "apk");
-        if (!d.exists()) d.mkdirs();
-        return new File(d, FILE_NAME);
+    static boolean isPackageName(String name) {
+        return name != null && STAGED_NAME.matcher(name).matches();
     }
 
-    @Override
-    public boolean onCreate() {
-        return true;
+    static File directory(Context context) throws IOException {
+        File dir = new File(context.getFilesDir(), "updates");
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("无法创建更新缓存目录");
+        }
+        return dir;
     }
 
-    @Override
-    public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
-        return null;
-    }
-
-    @Override
-    public String getType(Uri uri) {
-        String p = uri == null ? "" : (uri.getPath() == null ? "" : uri.getPath());
-        if (p.startsWith("/chooser/")) return "image/jpeg";
-        return "application/vnd.android.package-archive";
-    }
-
-    @Override
-    public Uri insert(Uri uri, ContentValues values) {
-        return null;
-    }
-
-    @Override
-    public int delete(Uri uri, String selection, String[] selectionArgs) {
-        return 0;
-    }
-
-    @Override
-    public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
-        return 0;
-    }
+    @Override public boolean onCreate() { return true; }
+    @Override public Cursor query(Uri uri, String[] projection, String selection,
+                                  String[] selectionArgs, String sortOrder) { return null; }
+    @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+    @Override public int delete(Uri uri, String selection, String[] selectionArgs) { return 0; }
+    @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) { return 0; }
+    @Override public String getType(Uri uri) { return "application/vnd.android.package-archive"; }
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        String p = uri == null ? "" : (uri.getPath() == null ? "" : uri.getPath());
-        if (p.startsWith("/chooser/")) {
-            String name = p.substring("/chooser/".length());
-            if (name.isEmpty() || name.contains("/") || name.contains("..")) throw new FileNotFoundException("bad name");
-            File d = new File(getContext().getCacheDir(), "chooser");
-            if (!d.exists()) d.mkdirs();
-            File cf = new File(d, name);
-            int m;
-            if ("r".equals(mode)) m = ParcelFileDescriptor.MODE_READ_ONLY;
-            else if ("w".equals(mode) || "wt".equals(mode)) m = ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE;
-            else m = ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_TRUNCATE;
-            return ParcelFileDescriptor.open(cf, m);
+        if (uri == null || !"r".equals(mode) || !AUTHORITY.equals(uri.getAuthority())) {
+            throw new FileNotFoundException("只支持读取更新包");
         }
-        File f = file(getContext());
-        if (!f.exists()) throw new FileNotFoundException("apk not found");
-        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+        List<String> parts = uri.getPathSegments();
+        if (parts.size() != 1 || !isPackageName(parts.get(0))) throw new FileNotFoundException("更新包不存在");
+        try {
+            File dir = directory(getContext()).getCanonicalFile();
+            File apk = new File(dir, parts.get(0)).getCanonicalFile();
+            if (!dir.equals(apk.getParentFile()) || !apk.isFile()) throw new FileNotFoundException("更新包不存在");
+            return ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY);
+        } catch (IOException e) {
+            FileNotFoundException result = new FileNotFoundException("无法读取更新包");
+            result.initCause(e);
+            throw result;
+        }
     }
 }

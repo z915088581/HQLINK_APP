@@ -1,10 +1,5 @@
 # ---- 红旗LINK 混淆保留规则 ----
-# JS 桥：@JavascriptInterface 方法名不能被混淆/删除
--keepclassmembers class * {
-    @android.webkit.JavascriptInterface <methods>;
-}
--keep class com.hqzl.car.HQBridge { *; }
-# hqapi.jar：Api / Updater / ApkProvider / ScanActivity / QRCodeUtil
+# 原生 Java 入口和辅助组件
 -keep class com.hqzl.car.Api { *; }
 -keep class com.hqzl.car.Api$* { *; }
 -keep class com.hqzl.car.Updater { *; }
@@ -19,3 +14,11 @@
 # okhttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# Exported JNI symbol uses this exact class and method name.
+-keep class com.hqzl.car.RustThemeManifest {
+    static native byte[] normalize(byte[]);
+}
+-keep class com.hqzl.car.RustAppCore {
+    static native <methods>;
+}

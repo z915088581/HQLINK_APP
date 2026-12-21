@@ -7,6 +7,7 @@ plugins {
 android {
     namespace 'com.hqzl.car'
     compileSdk 35
+    buildToolsVersion "35.0.0"
 
     defaultConfig {
         applicationId "com.YUMI.hqlink"
@@ -14,6 +15,7 @@ android {
         targetSdk 34
         versionCode 180
         versionName "0.0.0.180"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -46,4 +48,106 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.6'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation files('libs/core-3.5.3.jar')
+
+    // Tests mount production Compose screens using only synthetic read-side data.
+    androidTestImplementation platform('androidx.compose:compose-bom:2024.09.03')
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
+def ndkDir = providers.environmentVariable('ANDROID_NDK_HOME').orElse(
+    providers.environmentVariable('ANDROID_HOME').orElse(
+        providers.environmentVariable('ANDROID_SDK_ROOT')
+    ).map { new File(it, 'ndk/28.2.13676358').absolutePath }
+)
+
+// Validate the release artifact, not just the source file list.
+def nativeApkCheck = rootProject.layout.projectDirectory.file('tools/check_native_apk.py')
+def releaseApkDir = layout.buildDirectory.dir('outputs/apk/release')
+def verifyNativeRelease = tasks.register('verifyNativeRelease', Exec) {
+    group = 'verification'
+    description = 'Verify the release APK has no WebView or legacy web assets.'
+    dependsOn 'packageRelease'
+    inputs.file(nativeApkCheck)
+    inputs.files('src/main/java/com/hqzl/car/RustAppCore.java', 'src/main/java/com/hqzl/car/RustThemeManifest.java')
+    inputs.property('ndkPath', ndkDir.orElse(''))
+    inputs.dir(releaseApkDir)
+    doFirst {
+        def apks = fileTree(releaseApkDir.get().asFile) { include '*.apk' }.files.sort { it.name }
+        if (apks.size() != 1) throw new GradleException('Expected one release APK to verify; clean the release output directory')
+        def python = providers.environmentVariable('HQLINK_PYTHON').getOrElse(
+            System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'python' : 'python3'
+        )
+        commandLine(python, nativeApkCheck.asFile.absolutePath, apks[0].absolutePath,
+            '--require-rust-theme', '--ndk', ndkDir.get())
+    }
+}
+
+tasks.configureEach {
+    if (name == 'assembleRelease') {
+        finalizedBy verifyNativeRelease
+    }
+}
+
+// Build from pinned sources. Do not check prebuilt libraries into the repository.
+def rustJniDir = layout.buildDirectory.dir('generated/hqlink-rust/jni')
+android.sourceSets.main.jniLibs.srcDir(rustJniDir)
+// Bundle the same table Rust embeds for the linkage-error fallback only.
+android.sourceSets.main.resources.srcDir(rootProject.file('native/theme-core/registry'))
+def rustDir = rootProject.layout.projectDirectory.dir('native/theme-core')
+def rustBuilder = rootProject.layout.projectDirectory.file('tools/build_rust_theme.py')
+def rustApi = android.defaultConfig.minSdk
+def buildThemeRust = tasks.register('buildThemeRust', Exec) {
+    group = 'build'
+    description = 'Builds the theme parser JNI library for all four Android ABIs.'
+    inputs.files(fileTree(rustDir) { exclude 'target/**' })
+    inputs.file(rustBuilder)
+    inputs.property('androidApi', rustApi)
+    inputs.property('ndkPath', ndkDir.orElse(''))
+    outputs.dir(rustJniDir)
+    doFirst {
+        if (!ndkDir.isPresent()) {
+            throw new GradleException('Set ANDROID_NDK_HOME to Android NDK 28.2.13676358.')
+        }
+        def python = providers.environmentVariable('HQLINK_PYTHON').getOrElse(
+            System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'python' : 'python3'
+        )
+        commandLine(python, rustBuilder.asFile.absolutePath, '--api', rustApi.toString(),
+            '--ndk', ndkDir.get(), '--out', rustJniDir.get().asFile.absolutePath,
+            '--target-dir', layout.buildDirectory.dir('cargo-theme').get().asFile.absolutePath)
+    }
+}
+tasks.configureEach {
+    if (name ==~ /merge.+JniLibFolders/) {
+        dependsOn(buildThemeRust)
+    }
+}
+
+// Host-only test dependencies: no effect on either APK or the Android dependency graph.
+configurations {
+    rustSmokeCompiler {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+dependencies {
+    rustSmokeCompiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.0.20'
+    rustSmokeCompiler 'org.jetbrains:annotations:13.0'
+    // JVM fixture parser only. Android continues using its own org.json implementation.
+    rustSmokeCompiler 'org.json:json:20240303'
+}
+
+def verifyRustCore = tasks.register('verifyRustCore', Exec) {
+    group = 'verification'
+    description = 'Run the locked host Rust tests, real JNI adapters and independent no-library fallback tests.'
+    doFirst {
+        def python = providers.environmentVariable('HQLINK_PYTHON').getOrElse(
+            System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('windows') ? 'python' : 'python3'
+        )
+        commandLine(python, rootProject.file('tools/test_rust_core.py'),
+            '--compiler-classpath', configurations.rustSmokeCompiler.asPath,
+            '--jdk', System.getProperty('java.home'),
+            '--cargo-target', layout.buildDirectory.dir('cargo-host-smoke').get().asFile.absolutePath)
+    }
+}
+tasks.named('check') { dependsOn(verifyRustCore) }
