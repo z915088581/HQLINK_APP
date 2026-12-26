@@ -26,9 +26,9 @@ public final class ThemeManifestJniSmoke {
                 || RustAppCore.navigationNext(sheet, 0, 1) != -1) {
             throw new AssertionError("Rust navigation reducer contract mismatch");
         }
-        if (!Arrays.equals(RustAppCore.themeProjection(new int[]{0, 2, 0, 5, 2}, 3),
+        if (!Arrays.equals(RustAppCore.themeProjection(new int[]{1, 3, 1, 6, 3}, 3),
                            new int[]{3, 5, 2, 0, 2, 0, 0, 1, 1, 4})
-                || !Arrays.equals(RustAppCore.themeProjection(new int[]{0, 2}, 6),
+                || !Arrays.equals(RustAppCore.themeProjection(new int[]{1, 3}, 6),
                                   new int[]{0, 2, 1, 0, 1, 0, 0, 0, 0, 1})) {
             throw new AssertionError("Rust theme filter and fallback contract mismatch");
         }

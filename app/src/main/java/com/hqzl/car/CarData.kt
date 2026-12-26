@@ -48,6 +48,7 @@ object HqCar {
     private val oilPct get() = current.telemetry?.oilPct
     private val oilLiters get() = current.telemetry?.oilLiters
     private val tireAvg get() = current.telemetry?.tireAvg
+    private val directRangeKm get() = current.telemetry?.rangeKm
     private val telemetryUpdatedAtMs get() = current.telemetry?.telemetryUpdatedAtMs
     private val locTitle get() = current.address?.title.orEmpty()
     private val locAddr get() = current.address?.addr ?: current.location?.addr.orEmpty()
@@ -62,31 +63,31 @@ object HqCar {
     private val trips get() = current.trips.orEmpty()
     private val isGuest get() = !HqAccount.loggedIn
 
-    /* ---------------- 展示属性（未登录 = 原演示值，登录 = 真实值/—） ---------------- */
-    val modelLine: String get() = if (isGuest) "红旗 H5 · 2019 智联享动版" else modelFull.ifEmpty { if (loading) "加载中…" else "—" }
-    val seriesShort: String get() = if (isGuest) "H5" else seriesName.replace("红旗", "").trim().ifEmpty { if (loading) "…" else "—" }
-    val brandSeries: String get() = if (isGuest) "红旗 H5" else seriesName.ifEmpty { if (loading) "加载中…" else "—" }
-    val yearLine: String get() = if (isGuest) "2019 智联版" else yearTrim.ifEmpty { if (loading) "加载中…" else "—" }
-    val shortModel: String get() = if (isGuest) "H5 · 2019" else listOf(seriesShort, yearTrim.substringBefore(" ")).filter { it.isNotEmpty() && it != "—" }.joinToString(" · ").ifEmpty { if (loading) "加载中…" else "—" }
-    val carName: String get() = if (isGuest) "体验·H5" else plate.ifEmpty { if (loading) "加载中…" else "—" }
-    val plateRaw: String get() = if (isGuest) "皖E·8H520" else plate.ifEmpty { "—" }
-    val vinText: String get() = if (isGuest) "L••••••••••••1234" else vin.ifEmpty { "—" }
-    val onlineText: String get() = when {
-        isGuest || online == true -> "车辆在线"
-        online == false -> "车辆离线"
-        else -> "车辆状态未知"
+    /* ---------------- 展示属性（未登录 = 未同步占位，不展示演示/写死数据） ---------------- */
+    val modelLine: String get() = if (isGuest) "—" else modelFull.ifEmpty { if (loading) "加载中…" else "—" }
+    val seriesShort: String get() = if (isGuest) "—" else seriesName.replace("红旗", "").trim().ifEmpty { if (loading) "…" else "—" }
+    val brandSeries: String get() = if (isGuest) "—" else seriesName.ifEmpty { if (loading) "加载中…" else "—" }
+    val yearLine: String get() = if (isGuest) "—" else yearTrim.ifEmpty { if (loading) "加载中…" else "—" }
+    val shortModel: String get() = if (isGuest) "—" else listOf(seriesShort, yearTrim.substringBefore(" ")).filter { it.isNotEmpty() && it != "—" }.joinToString(" · ").ifEmpty { if (loading) "加载中…" else "—" }
+    val carName: String get() = if (isGuest) "未登录" else plate.ifEmpty { if (loading) "加载中…" else "—" }
+    val plateRaw: String get() = if (isGuest) "—" else plate.ifEmpty { "—" }
+    val vinText: String get() = if (isGuest) "—" else vin.ifEmpty { "—" }
+    val onlineText: String get() = when (online) {
+        true -> "车辆在线"
+        false -> "车辆离线"
+        null -> if (isGuest) "未登录" else "在线状态未上报"
     }
-    val onlineShort: String get() = when {
-        isGuest || online == true -> "在线"
-        online == false -> "离线"
-        else -> "未知"
+    val onlineShort: String get() = when (online) {
+        true -> "在线"
+        false -> "离线"
+        null -> if (isGuest) "—" else "—"
     }
-    val onlineColorGreen: Boolean get() = isGuest || online == true
+    val onlineColorGreen: Boolean get() = if (isGuest) false else online == true
 
     @Volatile private var overviewCache: Pair<DrivingOverviewInput, DrivingOverview>? = null
 
     internal fun overview(): DrivingOverview {
-        val input = if (isGuest) DrivingOverviewInput(true, null, null, null, null, null, null)
+        val input = if (isGuest) DrivingOverviewInput(false, null, null, null, null, null, null)
             else DrivingOverviewInput(false, mileage, activeDays, totalTrips, score, avgFuel, avgSpeed)
         val cached = overviewCache
         if (cached != null && cached.first == input) return cached.second
@@ -100,8 +101,8 @@ object HqCar {
 
     private fun vehicleDisplay(): VehicleDisplay {
         val guest = isGuest
-        val input = if (guest) VehicleDisplayInput(true, true, null, null, null, null, null)
-            else VehicleDisplayInput(false, online != false, battery, oilPct, oilLiters, tireAvg, avgFuel)
+        val input = if (guest) VehicleDisplayInput(false, false, null, null, null, null, null, null)
+            else VehicleDisplayInput(false, online != false, battery, oilPct, oilLiters, tireAvg, avgFuel, directRangeKm)
         val cached = displayCache
         if (cached != null && cached.first == input) return cached.second
         return VehicleDisplayPolicy.project(input).also { displayCache = input to it }
@@ -124,20 +125,94 @@ object HqCar {
     val tireText: String get() = vehicleDisplay().tireText
     val tireUnit: String get() = vehicleDisplay().tireUnit
     val tireBar: String get() = vehicleDisplay().tireLabel
+    val tireFrac: Float get() = tireText.toFloatOrNull()?.let { (it / 3f).coerceIn(0f, 1f) } ?: 0f
     val rangeText: String get() = vehicleDisplay().rangeText
     val rangeUnit: String get() = vehicleDisplay().rangeUnit
     val rangeKm: String get() = vehicleDisplay().rangeLabel
     val rangeFrac: Float get() = vehicleDisplay().rangeFrac
     val rangeInt: Int get() = vehicleDisplay().range ?: 0
 
-    val locLine: String get() = if (isGuest) "北京市朝阳区 · 红旗体验中心" else locAddr.ifEmpty { if (loading) "定位中…" else "暂无车辆位置" }
+    val locLine: String get() = if (isGuest) "未登录 · 登录后同步车辆位置" else locAddr.ifEmpty { if (loading) "定位中…" else "—" }
     private fun telemetryTime() = TelemetryTimePolicy.update(isGuest, telemetryUpdatedAtMs, loading)
-    val dataTimeLine: String get() = telemetryTime().line
-    val locPillText: String get() = if (isGuest) "北京 · 朝阳" else locPill.ifEmpty { if (loading) "定位中…" else "车辆位置" }
-    val locName: String get() = if (isGuest) "北京市朝阳区 · 红旗体验中心" else locTitle.ifEmpty { if (loading) "定位中…" else "—" }
-    val locFullText: String get() = if (isGuest) "北京市朝阳区金盏路 红旗体验中心" else locFull.ifEmpty { locAddr.ifEmpty { "—" } }
-    val locCoord: String get() = if (isGuest) "39.9962, 116.4820" else
+    val dataTimeLine: String get() = telemetryTime().let { if (it.timestamp == null && !loading) "未同步" else it.line }
+    val locPillText: String get() = if (isGuest) "未登录" else locPill.ifEmpty { if (loading) "定位中…" else "—" }
+    val locName: String get() = if (isGuest) "登录后同步车辆位置" else locTitle.ifEmpty { if (loading) "定位中…" else "—" }
+    val locFullText: String get() = if (isGuest) "登录后同步红旗官方车辆位置" else locFull.ifEmpty { locAddr.ifEmpty { if (loading) "定位中…" else "—" } }
+    val locCoord: String get() = if (isGuest) "—" else
         current.location?.let { String.format(Locale.US, "%.4f, %.4f", it.lat, it.lng) } ?: "—"
+    internal val locAdcode: String get() = if (isGuest) "" else current.address?.adcode.orEmpty()
+
+    /** 仅真实同步到的位置/地址（不包含北京示例兜底），用于匹配官方门店城市。 */
+    internal val realLocHints: String get() = if (isGuest) "" else listOf(
+        locTitle, locFull, locAddr, locPill, current.location?.addr.orEmpty(),
+    ).filter { it.isNotBlank() }.distinct().joinToString(" ")
+
+    internal val locLatLng: Pair<Double, Double>? get() = if (isGuest) null else
+        current.location?.let { it.lat to it.lng }
+
+    /* ---------------- 官方快照车控状态（未登录用演示） ---------------- */
+    private val snap get() = current.telemetry
+    val locked: Boolean? get() = if (isGuest) null else snap?.locked
+    val doorsOpen: Boolean? get() = if (isGuest) null else snap?.doorsOpen
+    val doorLF: Boolean? get() = if (isGuest) null else snap?.doorLF
+    val doorRF: Boolean? get() = if (isGuest) null else snap?.doorRF
+    val doorLR: Boolean? get() = if (isGuest) null else snap?.doorLR
+    val doorRR: Boolean? get() = if (isGuest) null else snap?.doorRR
+    val windowsOpen: Boolean? get() = if (isGuest) null else snap?.windowsOpen
+    val sunroofOpen: Boolean? get() = if (isGuest) null else snap?.sunroofOpen
+    val trunkOpen: Boolean? get() = if (isGuest) null else snap?.trunkOpen
+    val engineOn: Boolean? get() = if (isGuest) null else snap?.engineOn
+    val acOn: Boolean? get() = if (isGuest) null else snap?.acOn
+    val hostHeat: Boolean? get() = if (isGuest) null else snap?.hostHeat
+    val viceHeat: Boolean? get() = if (isGuest) null else snap?.viceHeat
+    val driverVent: Boolean? get() = if (isGuest) null else snap?.driverVent
+    val passengerVent: Boolean? get() = if (isGuest) null else snap?.passengerVent
+    val mirrorHeat: Boolean? get() = if (isGuest) null else snap?.mirrorHeat
+
+    val carStateLine: String get() {
+        if (isGuest) return "车况未同步 · 登录后查看"
+        val parts = ArrayList<String>(5)
+        doorsOpen?.let { parts += if (it) "车门未关" else "车门已关" }
+        windowsOpen?.let { parts += if (it) "车窗未关" else "车窗已关" }
+        locked?.let { parts += if (it) "已锁车" else "未锁车" }
+        trunkOpen?.takeIf { it }?.let { parts += "后备箱开启" }
+        return parts.joinToString(" · ").ifEmpty { "车况信号未上报" }
+    }
+    val lockStateText: String get() = when (locked) {
+        true -> "车辆已闭锁"
+        false -> "车辆已解锁"
+        null -> "车锁状态未上报"
+    }
+    val lockShort: String get() = when (locked) {
+        true -> "已闭锁"
+        false -> "已解锁"
+        null -> "车锁未上报"
+    }
+    val windowsStateText: String get() = when (windowsOpen) {
+        true -> "未关"
+        false -> "已关闭"
+        null -> "—"
+    }
+    val sunroofStateText: String get() = when (sunroofOpen) {
+        true -> "已开启"
+        false -> "已关闭"
+        null -> "—"
+    }
+    val trunkStateText: String get() = when (trunkOpen) {
+        true -> "已开启"
+        false -> "已关闭"
+        null -> "—"
+    }
+    val acStateText: String get() = when (acOn) {
+        true -> "已开启"
+        false -> "已关闭"
+        null -> "—"
+    }
+    val engineStateText: String get() = when (engineOn) {
+        true -> "已启动"
+        false -> "已熄火"
+        null -> "—"
+    }
 
     val daysInt: Int get() = overview().activeDays ?: 0
     val daysText: String get() = overview().activeDays?.toString() ?: "—"
@@ -151,8 +226,10 @@ object HqCar {
     val fuelAvgLine: String get() = overview().fuelLabel
     val avgSpeedText: String get() = overview().speedText
     val elecAvgText: String get() = overview().electricText
-    val carbonText: String get() = if (isGuest) "86" else "—"
-    internal fun serviceDisplay(): ServiceDisplay = ServiceDisplayPolicy.resolve(isGuest)
+    val carbonText: String get() = "—"
+    internal fun serviceDisplay(): ServiceDisplay =
+        if (isGuest) ServiceDisplayPolicy.guestPlaceholder()
+        else ServiceDisplayPolicy.resolve(false, current.telemetry?.mileage, HqMaintenance.state)
     val maintLeftText: String get() = serviceDisplay().remainingText
     val maintLine: String get() = serviceDisplay().remainingLine
     val maintDistLine: String get() = serviceDisplay().distanceLine
@@ -162,14 +239,32 @@ object HqCar {
     val carHealthGood: String get() = vehicleDisplay().status.let {
         if (it == VehicleDisplayStatus.NORMAL) "良好" else it.label
     }
-    val tempText: String get() = if (isGuest) "-3" else "—"
-    val cabinTempText: String get() = if (isGuest) "24" else "—"
-    val outsideTempText: String get() = if (isGuest) "18" else "—"
-    val healthNote: String get() = if (isGuest) "3 项正常 · 1 项提醒" else syncNotice ?: if (loading) "正在同步车况…" else if (vehicleDisplay().status == VehicleDisplayStatus.UNKNOWN) "暂无车况数据" else "车况已同步"
-    val scoreComment: String get() = if (isGuest) "急加速 1 次 · 急刹 0 次 · 夜间 2 次" else if (overview().speed != null) "平均车速 ${overview().speedLabel}" else "暂无驾驶行为明细"
+    private fun fmtTemp(v: Double): String =
+        if (v == v.toLong().toDouble()) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
+    internal val sensorOutsideTempText: String get() = if (isGuest) "—" else snap?.outsideTemp?.let { fmtTemp(it) } ?: "—"
+    val tempText: String get() = HqWeather.tempText
+    val cabinTempText: String get() = if (isGuest) "—" else snap?.cabinTemp?.let { fmtTemp(it) } ?: "—"
+    val outsideTempText: String get() = HqWeather.tempText
+    val healthNote: String get() {
+        if (isGuest) return "登录后同步车辆健康状态"
+        val alarm = HqAlarms.state
+        if (alarm.loaded) return if (alarm.faults.isEmpty()) "未发现车辆故障" else "车辆故障 ${alarm.faults.size} 项提醒"
+        if (loading || alarm.loading) return "正在同步车况…"
+        alarm.error?.let { return "车况故障未同步：$it" }
+        return "车况已同步"
+    }
+    val scoreComment: String get() {
+        if (isGuest) return "登录后同步驾驶行为"
+        val h = current.history
+        if (h == null || (h.rapidAccel == null && h.rapidBrake == null)) {
+            return if (loading) "正在同步驾驶行为…" else "暂无驾驶行为明细"
+        }
+        val extra = h.sharpTurn?.takeIf { it > 0 }?.let { " · 急转 $it 次" }.orEmpty()
+        return "急加速 ${h.rapidAccel ?: 0} 次 · 急刹 ${h.rapidBrake ?: 0} 次$extra"
+    }
     val totalKmLine: String get() = mileageKm
     val updateTag: String get() = telemetryTime().tag
-    val nowPeriod: String get() = if (isGuest) "近 7 天" else "本周"
+    val nowPeriod: String get() = "本周"
 
     /* ---------------- 行程辅助 ---------------- */
     fun placeOf(key: String?): String = current.tripPlaceLabel(key)
@@ -193,7 +288,7 @@ object HqCar {
         if (cached != null && cached.guest == guest && cached.second == second && cached.result.zone == zone
             && cached.supplied == supplied && cached.result.source === source) return cached.result
         return DriveSnapshot(
-            DrivingSummaryPolicy.project(guest, now, zone, supplied,
+            DrivingSummaryPolicy.project(false, now, zone, supplied,
                 LongArray(source.size) { source[it].startTime },
                 DoubleArray(source.size) { source[it].km }),
             source, zone,
@@ -204,42 +299,80 @@ object HqCar {
     val weekBars: List<Float> get() = driving().bars
     val weekDaysLabel: List<String> get() = driving().days
     val todayKm: Double get() = driving().todayKm ?: 0.0
+    val todayKmText: String get() = driving().todayKm?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
     val weekAvgKm: Double get() = driving().averageKm ?: 0.0
+    val weekAvgText: String get() = driving().averageKm?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
 
     internal fun tripRows(snapshot: DriveSnapshot): List<Pair<String, String>> {
-        if (snapshot.summary.guest) return listOf(
-            "12-19  北京 → 天津" to "138 km",
-            "12-18  朝阳 → 海淀" to "16 km",
-            "12-16  望京 → 顺义" to "31 km",
-            "12-14  市区通勤" to "24 km"
-        )
         return snapshot.summary.rows.map { row ->
             val t = snapshot.source[row.index]
             val md = TelemetryTimePolicy.tripDate(t.startTime, snapshot.zone)
             "$md  ${placeOf(t.startKey)} → ${placeOf(t.endKey)}" to "${row.distanceKm} km"
-        }.ifEmpty { listOf("暂无历史行程" to "—") }
+        }
     }
 
-    val healthRows: List<Pair<String, String>> get() = if (isGuest) listOf(
-        "车辆状态" to "正常", "胎压" to "2.4 bar", "下次保养" to "4,300 km 后"
-    ) else listOf(
-        "车辆状态" to carHealth, "胎压" to tireBar, "下次保养" to "暂无数据"
-    )
+    val healthRows: List<Pair<String, String>> get() {
+        if (isGuest) return listOf(
+            "车辆状态" to "未登录", "胎压" to "—", "下次保养" to "—", "故障提醒" to "—"
+        )
+        val alarm = HqAlarms.state
+        val faultText = when {
+            alarm.loaded -> if (alarm.faults.isEmpty()) "无故障" else alarm.faults.joinToString("、").let {
+                if (it.length > 26) it.take(26) + "…" else it
+            }
+            alarm.loading -> "同步中…"
+            alarm.error != null -> alarm.error ?: "—"
+            else -> "—"
+        }
+        return listOf(
+            "车辆状态" to carHealth, "胎压" to tireBar, "下次保养" to maintLine, "故障提醒" to faultText
+        )
+    }
 
-    val archiveRows: List<Pair<String, String>> get() = readView.archiveRows(isGuest)
+    val archiveRows: List<Pair<String, String>> get() =
+        readView.archiveRows(isGuest, mileageKm, modelLine, HqArchiveCloud.state)
 
-    val storeRows: List<Pair<String, String>> get() = if (serviceDisplay().guest) listOf(
-        "门店" to "红旗体验中心（望京店）",
-        "地址" to "北京市朝阳区望京街 10 号",
-        "距离" to "2.3 km",
-        "营业时间" to "09:00 – 18:00"
-    ) else listOf(
-        "车辆位置" to locFullText,
-        // onlineTime comes from the telemetry response, not the location response.
-        "车况更新时间" to (TelemetryTimePolicy.update(false, telemetryUpdatedAtMs, loading).timestamp ?: "—"),
-        "经纬度" to locCoord,
-        "附近门店" to "暂未接入"
-    )
+    val storeRows: List<Pair<String, String>> get() {
+        val service = serviceDisplay()
+        if (service.guest) return listOf(
+            "门店" to "未登录",
+            "地址" to "登录后同步附近红旗体验中心",
+            "距离" to "—",
+            "营业时间" to "—",
+            "联系电话" to "—"
+        )
+        val dealer = HqDealer.state.primary
+        if (dealer == null) {
+            val ds = HqDealer.state
+            val msg = when {
+                ds.loading -> "正在匹配附近红旗体验中心…"
+                ds.error != null -> ds.error
+                ds.loaded -> "所在城市暂无红旗体验中心"
+                else -> "同步定位后匹配附近门店"
+            }
+            return listOf(
+                "附近门店" to msg,
+                "车辆位置" to locFullText,
+                // onlineTime comes from the telemetry response, not the location response.
+                "车况更新" to (TelemetryTimePolicy.update(false, telemetryUpdatedAtMs, loading).timestamp ?: dataTimeLine),
+                "经纬度" to locCoord
+            )
+        }
+        val rawLocation = locTitle.ifEmpty { locFull }.ifEmpty { locAddr }
+        val locText = if (realLocHints.isNotBlank()) rawLocation.ifEmpty { locFullText } else "定位后计算"
+        val coordText = current.location?.let { String.format(Locale.US, "%.4f, %.4f", it.lat, it.lng) } ?: "定位后计算"
+        val rows = ArrayList<Pair<String, String>>(8)
+        rows += "门店" to dealer.name
+        rows += "地址" to dealer.address
+        rows += "距离" to (dealer.distanceLabel ?: "定位后计算")
+        if (dealer.servicePhone.isNotEmpty()) rows += "服务电话" to dealer.servicePhone
+        if (dealer.salesPhone.isNotEmpty() && dealer.salesPhone != dealer.servicePhone) rows += "销售热线" to dealer.salesPhone
+        if (dealer.dealerType.isNotEmpty()) rows += "门店类型" to dealer.dealerType
+        rows += "车辆位置" to locText
+        rows += "车况更新" to (TelemetryTimePolicy.update(false, telemetryUpdatedAtMs, loading).timestamp ?: dataTimeLine)
+        rows += "经纬度" to coordText
+        return rows
+    }
 
     private fun fmtInt(n: Int): String = String.format(Locale.US, "%,d", n)
     fun fmtIntPub(n: Int): String = fmtInt(n)

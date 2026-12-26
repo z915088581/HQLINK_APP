@@ -48,7 +48,10 @@ def main():
         env = os.environ.copy()
         prefix = f"CARGO_TARGET_{rust_target.upper().replace('-', '_')}"
         env[f"{prefix}_LINKER"] = str(clang.resolve())
-        env[f"{prefix}_RUSTFLAGS"] = f"-C link-arg=--target={clang_target}{arg.api}"
+        env[f"{prefix}_RUSTFLAGS"] = (
+            f"-C link-arg=--target={clang_target}{arg.api} "
+            "-C codegen-units=1 -C strip=symbols"
+        )
         subprocess.run([cargo, "build", "--locked", "--release", "--target", rust_target,
                         "--target-dir", str(arg.target_dir.resolve())],
                        cwd=PROJECT / "native" / "theme-core", env=env, check=True)

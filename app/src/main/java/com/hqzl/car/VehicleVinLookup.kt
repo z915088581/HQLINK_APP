@@ -21,7 +21,9 @@ internal object VehicleVinLookup {
             val record = records.optJSONObject(i) ?: continue
             val vin = record.optString("vin", "").trim()
             if (vin.length != 17) continue
-            if (record.optInt("current", 0) == 1 || record.optBoolean("isCurrent", false)) {
+            if (record.optInt("current", 0) == 1 || record.optBoolean("isCurrent", false) ||
+                record.optString("defaultVhl", "") == "1"
+            ) {
                 return Match(vin, preferred = true)
             }
             if (defaultVin == null && record.optBoolean("defaultFlag", false)) defaultVin = vin

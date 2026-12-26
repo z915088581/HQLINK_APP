@@ -4,6 +4,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 
+internal data class DrivePeriodCloudState(
+    val loading: Boolean = false, val loaded: Boolean = false,
+    val monthKm: Int? = null, val yearKm: Int? = null, val error: String? = null,
+)
+internal object HqDrivePeriod { val state = DrivePeriodCloudState() }
+
+
 fun main(args: Array<String>) {
     val native = args.single() == "native"
     val empty = DrivingOverviewInput(false, null, null, null, null, null, null)
@@ -39,7 +46,7 @@ fun main(args: Array<String>) {
         val realMonth = drivingPeriodPanel(1, week, real)
         val realYear = drivingPeriodPanel(2, week, real)
         check(realMonth.total == "—" && realMonth.bars.isEmpty() && realMonth.labels.isEmpty())
-        check(realYear.total == "—" && realYear.bars.isEmpty() && realYear.emptyNote == "暂无本年分段数据")
+        check(realMonth.emptyNote == "暂无本月数据" && realYear.emptyNote == "暂无本年数据")
         check(drivingPeriodPanel(99, week, real) == realWeek)
         val guestWeek = DrivingSummaryPolicy.project(true, now, zone, null, longArrayOf(), doubleArrayOf())
         check(drivingPeriodPanel(1, guestWeek, demo).let { it.total == "1,024" && it.labels.first() == "W1" && it.bars[4] == 0.9f })

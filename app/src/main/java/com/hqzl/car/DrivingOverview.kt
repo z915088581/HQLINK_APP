@@ -37,8 +37,11 @@ internal object DrivingOverviewPolicy {
                 input.activeDays?.toDouble() ?: Double.NaN, input.trips?.toDouble() ?: Double.NaN,
                 input.score ?: Double.NaN, input.fuel ?: Double.NaN, input.speed ?: Double.NaN)
         } catch (_: LinkageError) { null }
-        return w?.let(::decode) ?: fallback(input)
+        return fillMissing(w?.let(::decode) ?: fallback(input))
     }
+
+    // 登录后不补示例值：官方缺字段/未同步时显示「—」。
+    private fun fillMissing(o: DrivingOverview): DrivingOverview = o
 
     private fun decode(w: DoubleArray): DrivingOverview? {
         if (w.size != 10 || w[9] !in 0.0..1.0
@@ -50,7 +53,7 @@ internal object DrivingOverviewPolicy {
     }
 
     private fun fallback(i: DrivingOverviewInput): DrivingOverview {
-        if (i.guest) return DrivingOverview(12860, 128, 1024, 92.0, 6.8, 32.0, 14.2, 1024, 12860, 0.92f)
+        if (i.guest) return DrivingOverview(null, null, null, null, null, null, null, null, null, 0f)
         val score = i.score?.takeIf { it in 0.0..100.0 }?.let { if (it == 0.0) 0.0 else it }
         return DrivingOverview(i.mileage?.takeIf { it >= 0 }, i.activeDays?.takeIf { it >= 0 },
             i.trips?.takeIf { it >= 0 }, score, magnitude(i.fuel), magnitude(i.speed), null, null, null,
@@ -68,8 +71,20 @@ internal fun drivingPeriodPanel(period: Int, summary: DrivingSummary, overview: 
     val month = period == 1
     if (!month && period != 2) return DrivingPeriodPanel("本周里程", summary.totalText, summary.bars, summary.days)
     val title = if (month) "本月里程" else "本年里程"
-    if (!summary.guest) return DrivingPeriodPanel(
-        title, "—", emptyList(), emptyList(), if (month) "暂无本月分段数据" else "暂无本年分段数据")
+    if (!summary.guest) {
+        val cloud = HqDrivePeriod.state
+        val km = if (month) cloud.monthKm else cloud.yearKm
+        if (km != null) return DrivingPeriodPanel(
+            title, groupInt(km), emptyList(), emptyList(),
+            if (month) "官方本月累计里程（仅汇总，无分段明细）" else "官方本年累计里程（仅汇总，无分段明细）",
+        )
+        val note = when {
+            cloud.loading -> "正在同步官方${if (month) "本月" else "本年"}数据…"
+            cloud.error != null -> cloud.error ?: "官方数据未同步"
+            else -> if (month) "暂无本月数据" else "暂无本年数据"
+        }
+        return DrivingPeriodPanel(title, "—", emptyList(), emptyList(), note)
+    }
     return if (month) {
         DrivingPeriodPanel(title, overview.monthText, listOf(0.55f, 0.42f, 0.78f, 0.66f, 0.9f, 0.3f, 0.58f),
             listOf("W1", "W2", "W3", "W4", "W5", "W6", "W7"))
@@ -78,3 +93,5 @@ internal fun drivingPeriodPanel(period: Int, summary: DrivingSummary, overview: 
             listOf("1月", "2月", "3月", "4月", "5月", "6月", "7月"))
     }
 }
+
+private fun groupInt(v: Int) = String.format(Locale.US, "%,d", v)

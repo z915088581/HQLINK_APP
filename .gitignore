@@ -32,3 +32,9 @@ _tools/
 preview_*.png
 preview_*.jpg
 /native/theme-core/target/
+
+# Sensitive key material / build maps
+*.key
+*.pem
+attest*
+mapping.txt

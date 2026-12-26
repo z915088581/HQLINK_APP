@@ -1,9 +1,11 @@
 package com.hqzl.car;
 
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
@@ -14,21 +16,28 @@ import android.system.Os;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
+import okhttp3.CertificatePinner;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -38,12 +47,14 @@ import okhttp3.ResponseBody;
 /** 在线检测更新 / 下载新版本 APK / 唤起系统授权安装。 */
 public class Updater {
 
-    /** 更新清单（纯文本 JSON）：versionCode / versionName / url / size / notes。 */
-    public static final String MANIFEST_URL = "https://hqlink-upd.surge.sh/update.json";
+    /** 更新清单（Ed25519 签名信封，payload 为十六进制 UTF-8 JSON）。 */
+    public static final String MANIFEST_URL = "https://moibox.fnos.net/hqapi/api/hq/update/manifest";
 
     private static final ReentrantLock STAGING = new ReentrantLock();
     private static final long MAX_APK_BYTES = 128L << 20;
     private static final long MAX_STAGE_BYTES = 384L << 20;
+    // XOR-masked official signing certificate SHA-256 (avoids plaintext digest in dex).
+    private static final byte[] OFFICIAL_CERT_SHA256_XOR = new byte[]{ 57, 105, 98, 99, 107, 56, 104, 60, 109, 98, 59, 63, 111, 99, 107, 60, 105, 57, 111, 62, 106, 98, 56, 99, 107, 59, 98, 108, 109, 63, 59, 110, 63, 63, 56, 63, 109, 107, 107, 60, 99, 57, 57, 110, 60, 105, 104, 109, 105, 56, 107, 57, 110, 105, 57, 107, 105, 107, 104, 105, 63, 104, 107, 110 };
     private static final long FREE_SPACE_RESERVE = 16L << 20;
     public interface ProgressCb {
         void onProgress(long got, long total);
@@ -66,18 +77,36 @@ public class Updater {
         }
     }
 
+    private static final CertificatePinner UPDATE_PINNER = new CertificatePinner.Builder()
+            // Stable CA/root pins only; leaf certificates rotate normally.
+            .add("moibox.fnos.net",
+                    "sha256/nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
+                    "sha256/fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
+                    "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=")
+            .add("aka.doubaocdn.com",
+                    "sha256/SDG5orEv8iX6MNenIAxa8nQFNpROB/6+llsZdXHZNqs=",
+                    "sha256/i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=")
+            .build();
+
+    private static final OkHttpClient MANIFEST_CLIENT = new OkHttpClient.Builder()
+            .certificatePinner(UPDATE_PINNER)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build();
+
     private static String httpGet(String urlStr) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(8000);
-        conn.setRequestMethod("GET");
-        conn.setRequestProperty("User-Agent", "HQLINK/" + "update");
-        conn.setRequestProperty("Cache-Control", "no-cache");
-        conn.setUseCaches(false);
-        try {
-            int code = conn.getResponseCode();
-            if (code != 200) throw new Exception("HTTP " + code);
-            try (InputStream in = conn.getInputStream()) {
+        Request req = new Request.Builder()
+                .url(httpsUrl(urlStr))
+                .header("User-Agent", "HQLINK/update")
+                .header("Cache-Control", "no-cache")
+                .build();
+        try (Response resp = MANIFEST_CLIENT.newCall(req).execute()) {
+            if (!resp.isSuccessful()) throw new Exception("HTTP " + resp.code());
+            ResponseBody body = resp.body();
+            if (body == null) throw new IOException("更新清单为空");
+            long len = body.contentLength();
+            if (len > 1024L * 1024L) throw new IOException("更新清单过大");
+            try (InputStream in = body.byteStream()) {
                 java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 int n;
@@ -87,8 +116,6 @@ public class Updater {
                 }
                 return bo.toString("UTF-8");
             }
-        } finally {
-            conn.disconnect();
         }
     }
 
@@ -96,18 +123,41 @@ public class Updater {
     public static JSONObject checkSync(Context c) {
         JSONObject o = new JSONObject();
         try {
-            String body = httpGet(MANIFEST_URL);
-            int start = body.indexOf('{');
-            if (start > 0) body = body.substring(start);
-            JSONObject m = new JSONObject(body.trim());
+            String envelopeText = httpGet(MANIFEST_URL);
+            int start = envelopeText.indexOf('{');
+            if (start > 0) envelopeText = envelopeText.substring(start);
+            JSONObject envelope = new JSONObject(envelopeText.trim());
+            if (!envelope.optBoolean("ok", false)) throw new IOException("更新服务不可用");
+            String payloadHex = envelope.optString("payload", "").trim();
+            String sigHex = envelope.optString("sig", "").trim();
+            // Ed25519 signature verification and payload decoding happen only in native code.
+            String payloadText = RustAppCore.verifySignedPayload(payloadHex, sigHex, "hq-update-v1");
+            if (payloadText == null || payloadText.trim().isEmpty()) {
+                // Rotation fallback: 204+ clients pin both the active and standby public keys.
+                String sigNext = envelope.optString("sigNext", "").trim();
+                if (!sigNext.isEmpty()) {
+                    payloadText = RustAppCore.verifySignedPayload(payloadHex, sigNext, "hq-update-v1");
+                }
+            }
+            if (payloadText == null || payloadText.trim().isEmpty()) {
+                throw new IOException("更新清单签名校验失败");
+            }
+            JSONObject m = new JSONObject(payloadText.trim());
             long code = m.optLong("versionCode", 0);
             long cur = curVersionCode(c);
             o.put("ok", true);
             o.put("currentCode", cur);
             o.put("currentName", curVersionName(c));
             String url = m.optString("url", "");
+            String sha256 = m.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+            if (!sha256.isEmpty() && !sha256.matches("[0-9a-f]{64}")) {
+                throw new IOException("更新清单校验值无效");
+            }
             boolean has = code > cur && !url.isEmpty();
-            if (has) httpsUrl(url);
+            if (has) {
+                if (sha256.isEmpty()) throw new IOException("更新清单缺少校验值");
+                httpsUrl(url);
+            }
             o.put("hasUpdate", has);
             if (has) {
                 o.put("versionCode", code);
@@ -116,11 +166,12 @@ public class Updater {
                 o.put("size", m.optLong("size", 0));
                 o.put("notes", m.optString("notes", ""));
                 o.put("force", m.optBoolean("force", false));
+                o.put("sha256", sha256);
             }
         } catch (Exception e) {
             try {
                 o.put("ok", false);
-                o.put("msg", "无法连接更新服务器：" + e.getMessage());
+                o.put("msg", "检查更新失败，请稍后重试");
             } catch (Exception ignored) {
             }
         }
@@ -129,6 +180,27 @@ public class Updater {
 
     /** 下载 APK 到应用专属目录（通过 ApkProvider 授权安装器读取）。 */
     public static File download(Context c, String url, long expectedVersion, ProgressCb pcb) throws Exception {
+        return downloadInternal(c, url, expectedVersion, pcb, false, "");
+    }
+
+    /** 下载更新 APK，并校验更新清单声明的 SHA-256。 */
+    public static File download(Context c, String url, long expectedVersion,
+                                String expectedSha256, ProgressCb pcb) throws Exception {
+        return downloadInternal(c, url, expectedVersion, pcb, false, expectedSha256);
+    }
+
+    /** 下载固定历史版本 APK：仅允许清单指定版本的降级，不降低签名与包名校验。 */
+    public static File downloadHistory(Context c, String url, long expectedVersion, ProgressCb pcb) throws Exception {
+        return downloadHistory(c, url, expectedVersion, "", pcb);
+    }
+
+    public static File downloadHistory(Context c, String url, long expectedVersion,
+                                       String expectedSha256, ProgressCb pcb) throws Exception {
+        return downloadInternal(c, url, expectedVersion, pcb, true, expectedSha256);
+    }
+
+    private static File downloadInternal(Context c, String url, long expectedVersion, ProgressCb pcb,
+                                         boolean allowDowngrade, String expectedSha256) throws Exception {
         if (expectedVersion <= 0) throw new IOException("更新版本号无效，请重新检查");
         if (!STAGING.tryLock()) throw new IOException("另一个更新操作正在进行");
         File tmp = null;
@@ -138,6 +210,7 @@ public class Updater {
             File out = new File(dir, "update-" + expectedVersion + "-" + UUID.randomUUID() + ".apk");
             tmp = File.createTempFile("download-", ".apk", dir);
             OkHttpClient cli = new OkHttpClient.Builder()
+                    .certificatePinner(UPDATE_PINNER)
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)
                     .callTimeout(5, TimeUnit.MINUTES)
@@ -152,6 +225,7 @@ public class Updater {
                 long total = body.contentLength();
                 if (total > limit) throw new IOException("更新包超过大小限制或缓存剩余容量");
                 long lastPct = -1;
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 try (InputStream in = body.byteStream(); FileOutputStream fo = new FileOutputStream(tmp)) {
                     byte[] buf = new byte[16384];
                     long got = 0;
@@ -159,6 +233,7 @@ public class Updater {
                     while ((n = in.read(buf)) != -1) {
                         if (got > limit - n) throw new IOException("更新包超过大小限制或缓存剩余容量");
                         fo.write(buf, 0, n);
+                        digest.update(buf, 0, n);
                         got += n;
                         if (pcb != null && total > 0) {
                             long pct = got * 100 / total;
@@ -171,7 +246,15 @@ public class Updater {
                     fo.getFD().sync();
                 }
                 if (total > 0 && tmp.length() != total) throw new Exception("下载不完整");
-                validateUpdate(c, tmp, expectedVersion);
+                String wantSha = expectedSha256 == null ? "" : expectedSha256.trim().toLowerCase(Locale.ROOT);
+                if (!wantSha.isEmpty()) {
+                    StringBuilder actual = new StringBuilder(64);
+                    for (byte b : digest.digest()) actual.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+                    if (!MessageDigest.isEqual(actual.toString().getBytes("UTF-8"), wantSha.getBytes("UTF-8"))) {
+                        throw new InvalidStagedUpdateException("安装包 SHA-256 校验失败，已拒绝安装");
+                    }
+                }
+                validateUpdate(c, tmp, expectedVersion, allowDowngrade);
                 // Same-directory rename is atomic; never unlink the previous package first.
                 Os.rename(tmp.getAbsolutePath(), out.getAbsolutePath());
                 return out;
@@ -192,6 +275,25 @@ public class Updater {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 
+    private static boolean hasOfficialSigner(Signature[] signers) {
+        if (signers == null) return false;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (Signature signer : signers) {
+                if (signer == null) continue;
+                byte[] digest = md.digest(signer.toByteArray());
+                StringBuilder hex = new StringBuilder(digest.length * 2);
+                for (byte b : digest) hex.append(String.format("%02x", b));
+                byte[] raw = new byte[OFFICIAL_CERT_SHA256_XOR.length];
+                for (int i = 0; i < raw.length; i++) raw[i] = (byte) (OFFICIAL_CERT_SHA256_XOR[i] ^ 0x5A);
+                String expected = new String(raw, "US-ASCII");
+                if (expected.equalsIgnoreCase(hex.toString())) return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     private static Signature[] currentSigners(PackageInfo info) {
         if (Build.VERSION.SDK_INT >= 28) {
             return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
@@ -206,6 +308,11 @@ public class Updater {
     public enum LaunchResult { LAUNCHED, NOT_LAUNCHED, UNCERTAIN }
 
     private static void validateUpdate(Context c, File apk, long expectedVersion) throws Exception {
+        validateUpdate(c, apk, expectedVersion, false);
+    }
+
+    private static void validateUpdate(Context c, File apk, long expectedVersion,
+                                       boolean allowDowngrade) throws Exception {
         PackageManager pm = c.getPackageManager();
         int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES
                 : PackageManager.GET_SIGNATURES;
@@ -222,14 +329,21 @@ public class Updater {
                     + "，当前为 API " + Build.VERSION.SDK_INT);
         }
         long version = versionCode(candidate);
-        if (version <= versionCode(installed) || (expectedVersion > 0 && version != expectedVersion)) {
-            throw new InvalidStagedUpdateException("安装包版本与更新清单或已安装版本不符");
+        boolean versionMismatch = allowDowngrade
+                ? (expectedVersion <= 0 || version != expectedVersion)
+                : (version <= versionCode(installed) || (expectedVersion > 0 && version != expectedVersion));
+        if (versionMismatch) {
+            throw new InvalidStagedUpdateException(allowDowngrade
+                    ? "历史安装包版本与指定版本不符" : "安装包版本与更新清单或已安装版本不符");
         }
         Signature[] installedSigners = currentSigners(installed);
         Signature[] candidateSigners = currentSigners(candidate);
         if (installedSigners == null || candidateSigners == null || installedSigners.length == 0
                 || candidateSigners.length == 0) {
             throw new IOException("暂时无法读取安装包签名");
+        }
+        if (!hasOfficialSigner(installedSigners) || !hasOfficialSigner(candidateSigners)) {
+            throw new InvalidStagedUpdateException("安装包不是官方签名");
         }
         if (!new HashSet<>(Arrays.asList(installedSigners))
                 .equals(new HashSet<>(Arrays.asList(candidateSigners)))) {
@@ -307,6 +421,14 @@ public class Updater {
         return apk;
     }
 
+    /** 恢复历史版本安装包：只允许精确匹配指定历史版本号。 */
+    public static File restoreHistoryStaged(Context c, String name, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0 || !ApkProvider.isPackageName(name)) throw new InvalidStagedUpdateException("更新记录无效");
+        File apk = checkedStagedFile(c, new File(ApkProvider.directory(c), name));
+        validateUpdate(c, apk, expectedVersion, true);
+        return apk;
+    }
+
     /** 只允许清理调用方确认从未授权给系统安装器的文件。 */
     public static void discardUnissued(Context c, File apk) {
         if (!STAGING.tryLock()) return;
@@ -330,6 +452,135 @@ public class Updater {
         i.setDataAndType(u, "application/vnd.android.package-archive");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         return i;
+    }
+
+    /** 后台校验固定历史版本；仅放行精确匹配的历史版本降级安装。 */
+    public static Intent prepareHistoryInstall(Context c, File apk, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0) throw new IOException("历史版本号无效");
+        checkedStagedFile(c, apk);
+        validateUpdate(c, apk, expectedVersion, true);
+        if (!apk.setLastModified(System.currentTimeMillis())) throw new IOException("无法保留当前更新包");
+        Uri u = new Uri.Builder().scheme("content").authority(ApkProvider.AUTHORITY)
+                .appendPath(apk.getName()).build();
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(u, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        return i;
+    }
+
+    /**
+     * 通过 PackageInstaller 会话请求降级安装固定历史版本。
+     * 普通 VIEW/ACTION_VIEW 安装器不会带降级标志，会被系统以 VERSION_DOWNGRADE 拒绝。
+     */
+    public static void startHistorySession(Context c, File apk, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0) throw new IOException("历史版本号无效");
+        checkedStagedFile(c, apk);
+        validateUpdate(c, apk, expectedVersion, true);
+        PackageInstaller installer = c.getPackageManager().getPackageInstaller();
+        if (installer == null) throw new IOException("系统不支持安装会话");
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setSize(apk.length());
+        params.setAppPackageName(c.getPackageName());
+        params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+        requestDowngradeFlag(params);
+        int sessionId = installer.createSession(params);
+        boolean committed = false;
+        PackageInstaller.Session session = null;
+        try {
+            session = installer.openSession(sessionId);
+            try (InputStream in = new FileInputStream(apk);
+                 OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                out.flush();
+                session.fsync(out);
+            }
+            Intent result = new Intent(c, HistoryInstallReceiver.class)
+                    .setAction(HistoryInstallReceiver.ACTION_RESULT);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+            PendingIntent pending = PendingIntent.getBroadcast(c, 198162, result, flags);
+            session.commit(pending.getIntentSender());
+            committed = true;
+        } finally {
+            if (session != null) session.close();
+            if (!committed) installer.abandonSession(sessionId);
+        }
+    }
+
+    /** 当前设备是否可用 root 提权。 */
+    public static boolean hasRoot() {
+        try {
+            Process p = new ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start();
+            if (!p.waitFor(30, TimeUnit.SECONDS)) {
+                p.destroy();
+                return false;
+            }
+            String out = readProcess(p.getInputStream());
+            return p.exitValue() == 0 && out.contains("uid=0");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** root 备用通道：正式版系统会剥离普通应用的降级标志，root 的 pm install -d 可放行。 */
+    public static void rootInstallHistory(Context c, File apk, long expectedVersion) throws Exception {
+        if (expectedVersion <= 0) throw new IOException("历史版本号无效");
+        checkedStagedFile(c, apk);
+        validateUpdate(c, apk, expectedVersion, true);
+        String path = apk.getAbsolutePath().replace("'", "'\\''");
+        String cmd = "pm install -r -d '" + path + "'";
+        Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+        if (!p.waitFor(120, TimeUnit.SECONDS)) {
+            p.destroy();
+            throw new IOException("root 安装超时，请重试");
+        }
+        String out = readProcess(p.getInputStream());
+        if (p.exitValue() != 0 || !out.contains("Success")) {
+            String summary = out.trim();
+            if (summary.length() > 240) summary = summary.substring(summary.length() - 240);
+            throw new IOException(summary.isEmpty() ? "root 安装失败" : summary);
+        }
+    }
+
+    private static String readProcess(InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 请求系统在非 debuggable 构建上仍允许降级；隐藏接口不可用时直接写入 installFlags。 */
+    private static void requestDowngradeFlag(PackageInstaller.SessionParams params) throws IOException {
+        String lastError = null;
+        for (String name : new String[]{"setRequestDowngrade", "setAllowDowngrade"}) {
+            try {
+                Method m = PackageInstaller.SessionParams.class.getDeclaredMethod(name, boolean.class);
+                m.invoke(params, true);
+                return;
+            } catch (NoSuchMethodException e) {
+                lastError = e.getClass().getSimpleName();
+            } catch (Exception e) {
+                lastError = e.getCause() != null ? e.getCause().toString() : e.toString();
+            }
+        }
+        try {
+            Field f = PackageInstaller.SessionParams.class.getDeclaredField("installFlags");
+            f.setAccessible(true);
+            f.setInt(params, f.getInt(params) | 0x00000080 /* INSTALL_REQUEST_DOWNGRADE */);
+            return;
+        } catch (Exception e) {
+            lastError = e.toString();
+        }
+        throw new IOException("当前系统不支持请求降级安装" + (lastError != null ? "（" + lastError + "）" : ""));
     }
 
     /** 主线程只发系统请求；未知异常不能当作确定未交付。 */

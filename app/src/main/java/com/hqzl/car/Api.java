@@ -9,6 +9,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URLEncoder;
@@ -95,20 +96,53 @@ public class Api {
         prefs(c).edit().putString("vin", v == null ? "" : v.trim()).apply();
     }
 
+    /** 当前登录官方账号的隔离标识（优先手机号，其次 aid）；未登录时为空。 */
+    public static String accountKey(Context c) {
+        String phone = prefs(c).getString("phone", "");
+        phone = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (!phone.isEmpty()) return phone;
+        String a = aid(c).trim();
+        return a.isEmpty() ? "" : a;
+    }
+
+    private static String pinKey(Context c) {
+        String key = accountKey(c);
+        return key.isEmpty() ? "" : "pin_" + key;
+    }
+
+    /**
+     * 读取当前官方账号的安全码缓存。
+     * 旧版设备全局 pin 直接丢弃，避免换账号后沿用上一个账号的安全码；
+     * 安全码是否有效始终以官方控车接口按当前账号云端校验的结果为准。
+     */
     public static String pin(Context c) {
-        String p = prefs(c).getString("pin", "");
-        if (p == null) return "";
-        p = p.trim();
-        // 旧版本曾把 989608 当默认值写入，这不是官方安全码；遇到就清掉，要求重新填写
-        if ("989608".equals(p)) {
-            prefs(c).edit().remove("pin").apply();
-            return "";
-        }
-        return p;
+        SharedPreferences sp = prefs(c);
+        if (sp.contains("pin")) sp.edit().remove("pin").apply();
+        String key = pinKey(c);
+        if (key.isEmpty()) return "";
+        String p = sp.getString(key, "");
+        return p == null ? "" : p.trim();
     }
 
     public static void setPin(Context c, String p) {
-        prefs(c).edit().putString("pin", p == null ? "" : p.trim()).apply();
+        SharedPreferences sp = prefs(c);
+        SharedPreferences.Editor ed = sp.edit().remove("pin");
+        String key = pinKey(c);
+        String v = p == null ? "" : p.trim();
+        if (!key.isEmpty()) {
+            if (v.isEmpty()) ed.remove(key); else ed.putString(key, v);
+        }
+        ed.apply();
+    }
+
+    /** 退出登录或切换账号时清除所有本地安全码缓存，避免跨账号串用。 */
+    public static void clearAllPins(Context c) {
+        SharedPreferences sp = prefs(c);
+        SharedPreferences.Editor ed = sp.edit().remove("pin");
+        for (String k : sp.getAll().keySet()) {
+            if (k != null && k.startsWith("pin_")) ed.remove(k);
+        }
+        ed.apply();
     }
 
     public static String deviceId(Context c) {
@@ -192,7 +226,6 @@ public class Api {
                         try {
                             byte[] enc = chain[0].getEncoded();
                             if (MessageDigest.isEqual(enc, pinned)) {
-                                Log.i("HQ", "TLS: 使用内置固定证书通过网关校验");
                                 return;
                             }
                         } catch (Exception ignored) {
@@ -210,13 +243,19 @@ public class Api {
         };
     }
 
+    static synchronized void resetClient() {
+        client = null;
+    }
+
     private static synchronized OkHttpClient client(Context c) {
         if (client != null) return client;
         try {
             KeyStore ks = KeyStore.getInstance("PKCS12");
-            InputStream in = c.getAssets().open("client.p12");
-            ks.load(in, P12_PASS.toCharArray());
-            in.close();
+            // v3: the official gateway PKCS#12 bundle is delivered by moibox encrypted to this
+            // install's AndroidKeyStore RSA key, never shipped as a plaintext APK asset.
+            byte[] p12 = HqP12Vault.INSTANCE.loadP12Bytes(c);
+            if (p12 == null || p12.length == 0) throw new IllegalStateException("安全证书未就绪");
+            ks.load(new ByteArrayInputStream(p12), P12_PASS.toCharArray());
 
             KeyManagerFactory kmf = KeyManagerFactory.getInstance("X509");
             kmf.init(ks, P12_PASS.toCharArray());
@@ -236,14 +275,17 @@ public class Api {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(kmf.getKeyManagers(), tm != null ? new TrustManager[]{tm} : tmf.getTrustManagers(), null);
 
+            final String gatewayHost = "fawtsp-appgw.faw.cn";
+            final String hqAppHost = "hqapp.faw.cn";
             client = new OkHttpClient.Builder()
                     .sslSocketFactory(ctx.getSocketFactory(), tm)
-                    .hostnameVerifier((h, s) -> true)
+                    // Gateway certificate CN is tsp-appgw.faw.cn (private CA); only allow the two fixed official hosts.
+                    .hostnameVerifier((h, s) -> gatewayHost.equalsIgnoreCase(h) || hqAppHost.equalsIgnoreCase(h))
                     .connectTimeout(12, TimeUnit.SECONDS)
                     .readTimeout(15, TimeUnit.SECONDS)
                     .build();
         } catch (Exception e) {
-            throw new RuntimeException("加载客户端证书失败: " + e);
+            throw new RuntimeException("安全校验失败");
         }
         return client;
     }
@@ -286,9 +328,14 @@ public class Api {
         }
     }
 
-    private static Request.Builder baseHeaders(String url) {
+    private static Request.Builder baseHeaders(Context c, String url) {
         long signt = System.currentTimeMillis() + serverOffsetMs;
         String nc = nonce();
+        String code = "";
+        try {
+            code = RustAppCore.apiAtsCode(c, signt, nc);
+        } catch (Throwable ignored) {
+        }
         return new Request.Builder()
                 .url(url)
                 .addHeader("signt", String.valueOf(signt))
@@ -298,7 +345,7 @@ public class Api {
                 .addHeader("appVer", APP_VER)
                 .addHeader("appkey", APP_KEY)
                 .addHeader("nonce", nc)
-                .addHeader("atsCode", atsCode(signt, nc))
+                .addHeader("atsCode", code == null ? "" : code)
                 .addHeader("appVerCode", APP_VER_CODE)
                 .addHeader("manufacturer", "HUAWEI");
     }
@@ -306,7 +353,7 @@ public class Api {
     /** 需要登录态的请求头。 */
     private static Request.Builder headers(Context c, String url) {
         String tk = token(c);
-        return baseHeaders(url)
+        return baseHeaders(c, url)
                 .addHeader("token", tk)
                 .addHeader("Authorization", "Bearer " + tk)
                 .addHeader("vin", vin(c));
@@ -329,6 +376,7 @@ public class Api {
             } catch (Exception e) {
                 r.error = e.toString();
             }
+            if (r.sessionExpired) HqAccount.markExpired(c);
             cb.onResult(r);
         }).start();
     }
@@ -356,7 +404,7 @@ public class Api {
     private static Result doSendCode(Context c, String phone) throws Exception {
         String enc = URLEncoder.encode(aesEnc(phone), "UTF-8");
         String url = HOST + "/faw-gaia/user/verifyCode/getVerifyCode?useFlag=carOwner_app_verifyLogin&mobile=" + enc;
-        Request req = baseHeaders(url).addHeader("Content-Type", "*/*").get().build();
+        Request req = baseHeaders(c, url).addHeader("Content-Type", "*/*").get().build();
         Result r = new Result();
         try (Response resp = client(c).newCall(req).execute()) {
             r = parse(resp);
@@ -390,7 +438,7 @@ public class Api {
         o.put("verificationCode", aesEnc(code));
         RequestBody b = RequestBody.create(MediaType.parse("application/json"),
                 o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        Request req = baseHeaders(HOST + "/faw-gaia/user/account/vc/login").post(b).build();
+        Request req = baseHeaders(c, HOST + "/faw-gaia/user/account/vc/login").post(b).build();
         Result r = new Result();
         try (Response resp = client(c).newCall(req).execute()) {
             r = parse(resp);
@@ -447,6 +495,7 @@ public class Api {
         } else if (r.code != 200) {
             r.error = "HTTP " + r.code;
         }
+        r.sessionExpired = r.body.contains("user.0032") || r.body.contains("登录信息已过期");
         return r;
     }
 
@@ -458,6 +507,7 @@ public class Api {
             } catch (Exception e) {
                 r.error = e.toString();
             }
+            if (r.sessionExpired) HqAccount.markExpired(c);
             cb.onResult(r);
         }).start();
     }
@@ -487,6 +537,7 @@ public class Api {
     public static void hqRequest(Context c, String method, String path, String body, Cb cb) {
         try {
             String kid = kcId(c);
+            if (kid.isEmpty()) kid = aid(c);
             if (kid.isEmpty()) {
                 Result r = new Result();
                 r.error = "当前登录态缺少云端账号标识，请重新登录";
@@ -579,35 +630,13 @@ public class Api {
 
     private static OkHttpClient imgClient;
 
-    /** 图片下载专用：部分头像文件挂在 FAW 私有证书域名上，系统信任库与网关固定证书都不认。 */
+    /** 图片下载专用：不再信任所有证书/任意主机名，仅使用系统信任库与默认主机名校验。 */
     private static synchronized OkHttpClient imageClient() {
         if (imgClient != null) return imgClient;
-        try {
-            final X509TrustManager trustAll = new X509TrustManager() {
-                @Override
-                public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                }
-
-                @Override
-                public X509Certificate[] getAcceptedIssuers() {
-                    return new X509Certificate[0];
-                }
-            };
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{trustAll}, null);
-            imgClient = new OkHttpClient.Builder()
-                    .sslSocketFactory(ctx.getSocketFactory(), trustAll)
-                    .hostnameVerifier((h, s) -> true)
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .build();
-        } catch (Exception e) {
-            throw new RuntimeException("初始化图片下载失败: " + e);
-        }
+        imgClient = new OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build();
         return imgClient;
     }
 
@@ -653,7 +682,7 @@ public class Api {
     /** 从当前账号车辆列表读取 VIN。这里不写偏好，避免旧会话回调改写当前车辆。 */
     public static void resolveVin(Context c, Cb cb) {
         try {
-            final String kid = kcId(c);
+            final String kid = kcId(c).isEmpty() ? aid(c) : kcId(c);
             JSONObject body = new JSONObject();
             body.put("current", "1");
             body.put("pageSize", "10000");
@@ -782,6 +811,49 @@ public class Api {
         exec(c, headers(c, HOST + "/vehicle-customer/vehCusRelation/getVhlInfo?vin=" + vin(c)).get().build(), cb);
     }
 
+    private static String maintenanceUrl(String path, Context c) {
+        try {
+            return HOST + path + "?vin=" + URLEncoder.encode(vin(c), "UTF-8");
+        } catch (Exception e) {
+            return HOST + path + "?vin=" + vin(c);
+        }
+    }
+
+    /** 官方云端保养计划（按 VIN）：GET /maintain-service/v1/plan/maintenance-by-vin */
+    public static void maintenancePlan(Context c, Cb cb) {
+        exec(c, headers(c, maintenanceUrl("/maintain-service/v1/plan/maintenance-by-vin", c)).get().build(), cb);
+    }
+
+    /** 官方云端维保记录列表（按 VIN）：GET /maintain-service/v1/plan/maintenance-list-by-vin */
+    public static void maintenanceList(Context c, Cb cb) {
+        exec(c, headers(c, maintenanceUrl("/maintain-service/v1/plan/maintenance-list-by-vin", c)).get().build(), cb);
+    }
+
+    /** 官方附近红旗门店（按官方城市编码）：POST /hqService/api/thirdparty/dealer/getDealerListByPostion */
+    public static void dealerList(Context c, String cityCode, Cb cb) {
+        try {
+            String kid = kcId(c);
+            if (kid.isEmpty()) kid = aid(c);
+            if (kid.isEmpty()) {
+                Result r = new Result();
+                r.error = "当前登录态缺少云端账号标识，请重新登录";
+                cb.onResult(r);
+                return;
+            }
+            JSONObject o = new JSONObject();
+            o.put("cityCode", cityCode == null ? "" : cityCode);
+            RequestBody body = RequestBody.create(MediaType.parse("application/json; charset=utf-8"),
+                    o.toString().getBytes(StandardCharsets.UTF_8));
+            Request req = hqHeaders(c, kid).url(HQAPP + "/hqService/api/thirdparty/dealer/getDealerListByPostion")
+                    .post(body).build();
+            execHq(c, req, cb);
+        } catch (Exception e) {
+            Result r = new Result();
+            r.error = e.toString();
+            cb.onResult(r);
+        }
+    }
+
     /** 用户名下默认车辆详情：车系/年款/配置/车牌/官方车图等。GET /fusionLayer/ownership/queryDefaultVinByUserId */
     public static void vehicleInfo(Context c, Cb cb) {
         try {
@@ -871,46 +943,126 @@ public class Api {
 
     /** 控车。op 如 LOCK/UNLOCK/OPEN/CLOSE，opType 如 LOCK/WINDOW/AC_CONTROL。 */
     public static void control(Context c, String op, String opType, String extJson, Cb cb) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("vin", vin(c));
-            o.put("op", op);
-            if (opType != null && !opType.isEmpty()) o.put("opType", opType);
-            o.put("pin", encPin(pin(c)));
-            o.put("source", "APP");
-            o.put("deviceId", deviceId(c));
-            JSONObject ext = new JSONObject();
-            if (extJson != null && !extJson.isEmpty()) {
-                try {
-                    ext = new JSONObject(extJson);
-                } catch (Exception ignored) {
-                }
-            }
-            o.put("extendAttribute", ext);
-            o.put("version", 1);
-            o.put("needVehStateOnResp", true);
-            RequestBody b = RequestBody.create(MediaType.parse("application/json"),
-                    o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            exec(c, headers(c, HOST + "/ca-vehicle-control/public/control/control?source=user").post(b).build(), cb);
-        } catch (Exception e) {
+        if (!HqGuard.ready()) {
+            Result denied = new Result();
+            denied.error = "安全校验已失效，请重新打开应用完成云端验证";
+            cb.onResult(denied);
+            return;
+        }
+        new Thread(() -> {
             Result r = new Result();
-            r.error = e.toString();
+            try {
+                ensureClock(c);
+                r = doControl(c, op, opType, extJson);
+                if (!r.ok && r.body != null && r.body.contains("非法请求拦截")) {
+                    forceCalibrateClock(c);
+                    r = doControl(c, op, opType, extJson);
+                }
+            } catch (Exception e) {
+                r = new Result();
+                r.error = e.toString();
+            }
+            if (r.sessionExpired) HqAccount.markExpired(c);
             cb.onResult(r);
+        }).start();
+    }
+
+    private static Result doControl(Context c, String op, String opType, String extJson) throws Exception {
+        boolean allowed = false;
+        try {
+            allowed = RustAppCore.authorizeControl(
+                    c, vin(c), op == null ? "" : op,
+                    opType == null ? "" : opType, extJson == null ? "" : extJson);
+        } catch (Throwable ignored) {
+        }
+        if (!allowed || !HqGuard.ready()) throw new SecurityException("安全校验已失效");
+        JSONObject o = new JSONObject();
+        o.put("vin", vin(c));
+        o.put("op", op);
+        if (opType != null && !opType.isEmpty()) o.put("opType", opType);
+        o.put("pin", encPin(pin(c)));
+        o.put("source", "APP");
+        o.put("deviceId", deviceId(c));
+        JSONObject ext = new JSONObject();
+        if (extJson != null && !extJson.isEmpty()) {
+            try {
+                ext = new JSONObject(extJson);
+            } catch (Exception ignored) {
+            }
+        }
+        o.put("extendAttribute", ext);
+        o.put("version", 1);
+        o.put("needVehStateOnResp", true);
+        RequestBody b = RequestBody.create(MediaType.parse("application/json"),
+                o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Request req = headers(c, HOST + "/ca-vehicle-control/public/control/control?source=user").post(b).build();
+        try (Response resp = client(c).newCall(req).execute()) {
+            return parse(resp);
         }
     }
 
     /** 同步轮询（在后台线程调用）：查询控车指令执行结果。 */
     public static Result pollSync(Context c, String operationId) {
+        return pollSync(c, "", operationId);
+    }
+
+    /** 带官方 appId 的同步轮询。 */
+    public static Result pollSync(Context c, String appId, String operationId) {
         Result r = new Result();
         try {
-            String url = HOST + "/ca-vehicle-control/public/control/polling?appId=&operationid=" + operationId;
-            Request req = headers(c, url).post(RequestBody.create(MediaType.parse("application/json"), new byte[0])).build();
-            try (Response resp = client(c).newCall(req).execute()) {
-                r = parse(resp);
+            ensureClock(c);
+            r = doPollSync(c, appId, operationId);
+            if (!r.ok && r.body != null && r.body.contains("非法请求拦截")) {
+                forceCalibrateClock(c);
+                r = doPollSync(c, appId, operationId);
             }
         } catch (Exception e) {
+            r = new Result();
             r.error = e.toString();
         }
+        if (r.sessionExpired) HqAccount.markExpired(c);
         return r;
+    }
+
+    private static Result doPollSync(Context c, String appId, String operationId) throws Exception {
+        String url = HOST + "/ca-vehicle-control/public/control/polling?appId="
+                + (appId == null ? "" : appId) + "&operationid=" + operationId;
+        Request req = headers(c, url).post(RequestBody.create(MediaType.parse("application/json"), new byte[0])).build();
+        try (Response resp = client(c).newCall(req).execute()) {
+            return parse(resp);
+        }
+    }
+
+    /** 官方行驶证信息：GET /repair-maintenance/driveLicense/find?pageIndex=1&pageSize=20（官方按账号分页查询，无 vin 参数） */
+    public static void driveLicenseFind(Context c, Cb cb) {
+        try {
+            String url = HOST + "/repair-maintenance/driveLicense/find?pageIndex=1&pageSize=20";
+            exec(c, headers(c, url).get().build(), cb);
+        } catch (Exception e) {
+            Result r = new Result(); r.error = e.toString(); cb.onResult(r);
+        }
+    }
+
+    /** 官方年检信息：GET /repair-maintenance/annualInspection/find?vin= */
+    public static void annualInspectionFind(Context c, Cb cb) {
+        try {
+            String url = HOST + "/repair-maintenance/annualInspection/find?vin=" + URLEncoder.encode(vin(c), "UTF-8");
+            exec(c, headers(c, url).get().build(), cb);
+        } catch (Exception e) {
+            Result r = new Result(); r.error = e.toString(); cb.onResult(r);
+        }
+    }
+
+    /** 官方最新故障：POST /vehicle-alarm/fault/queryLatestFaults */
+    public static void faultLatest(Context c, Cb cb) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("vin", vin(c));
+            RequestBody body = RequestBody.create(MediaType.parse("application/json"),
+                    o.toString().getBytes(StandardCharsets.UTF_8));
+            exec(c, headers(c, HOST + "/vehicle-alarm/fault/queryLatestFaults").post(body).build(), cb);
+        } catch (Exception e) {
+            Result r = new Result(); r.error = e.toString(); cb.onResult(r);
+        }
     }
 }

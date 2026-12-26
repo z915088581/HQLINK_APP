@@ -12,7 +12,10 @@ internal class AndroidVehicleReadIo(private val app: Context, private val main: 
     }
 
     override fun vin(): String = Api.vin(app)
-    override fun setVin(value: String) = Api.setVin(app, value)
+    override fun setVin(value: String) {
+        Api.setVin(app, value)
+        if (value.isNotEmpty()) HqMaintenance.refresh(app)
+    }
     override fun onDispatchThread(): Boolean = Looper.myLooper() == main.looper
     override fun post(task: () -> Unit) { main.post { task() } }
     override fun postDelayed(delayMs: Long, task: () -> Unit) { main.postDelayed({ task() }, delayMs) }

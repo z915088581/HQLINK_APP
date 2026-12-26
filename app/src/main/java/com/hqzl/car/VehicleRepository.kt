@@ -46,7 +46,7 @@ internal data class VehicleReadView(
     val notice: String? get() = when (status) {
         Status.CURRENT -> if (canRetryTripPlaces) "部分行程地点未解析" else null
         Status.PARTIAL -> if (retained.isNotEmpty()) "部分数据未更新，保留上次结果" else "部分车辆数据未同步"
-        Status.FAILED -> if (retained.isNotEmpty()) "刷新失败，显示上次车辆数据" else "未能同步车辆数据"
+        Status.FAILED -> if (retained.isNotEmpty()) "刷新失败，显示上次车辆数据" else "未能同步实车数据，官方数据暂不可用"
         Status.LOADING -> if (data.hasData) "正在刷新，暂显示已取得的数据" else null
         else -> null
     }

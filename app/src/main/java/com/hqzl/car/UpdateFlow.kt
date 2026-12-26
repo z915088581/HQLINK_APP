@@ -41,7 +41,7 @@ object HqUpdate {
         private set
     var newVersion by mutableStateOf<String?>(null)
         private set
-    private data class Offer(val url: String, val versionCode: Long)
+    private data class Offer(val url: String, val versionCode: Long, val sha256: String = "")
     private data class Staged(val versionCode: Long, val label: String, val file: File, val issued: Boolean = false)
     private const val PENDING_PREFS = "hq_pending_update"
     private var initialized = false
@@ -200,11 +200,12 @@ object HqUpdate {
                 val code = res.optLong("versionCode", 0L)
                 val name = res.optString("versionName", code.toString())
                 val url = res.optString("url", "")
+                val sha256 = res.optString("sha256", "").trim()
                 if (code <= 0 || url.isBlank()) {
                     main.post { if (move(UpdateEvent.CheckFailed)) message = "更新清单缺少下载信息，请重新检查" }
                     return@Thread
                 }
-                val offer = Offer(url, code)
+                val offer = Offer(url, code, sha256)
                 val note = res.optString("notes", "")
                 val size = res.optLong("size", 0L)
                 main.post {
@@ -236,14 +237,16 @@ object HqUpdate {
         val app = ctx.applicationContext
         transfer = UpdateTransfer()
         message = "正在下载新版本…"
+        UpdateDownloadService.start(app, label)
         Thread {
             try {
-                val file = Updater.download(app, offer.url, offer.versionCode) { got, total ->
+                val file = Updater.download(app, offer.url, offer.versionCode, offer.sha256) { got, total ->
                     main.post {
                         if (stage != ST_DOWNLOADING) return@post
                         val display = transfer.displayed(got, total)
                         transfer = display
                         message = display.percent?.let { "正在下载新版本 $it%" } ?: "正在下载新版本 · 总大小未知"
+                        UpdateDownloadService.update(app, display.percent, display.bytes, display.knownTotal)
                     }
                 }
                 val ready = Staged(offer.versionCode, label, file)
@@ -252,7 +255,11 @@ object HqUpdate {
                     throw java.io.IOException("无法保存待安装记录")
                 }
                 main.post {
-                    if (!move(UpdateEvent.DownloadReady)) return@post
+                    if (!move(UpdateEvent.DownloadReady)) {
+                        UpdateDownloadService.stop(app)
+                        return@post
+                    }
+                    UpdateDownloadService.complete(app, label)
                     staged = ready
                     offered = null
                     message = "下载完成，等待安装"
@@ -260,6 +267,7 @@ object HqUpdate {
                 }
             } catch (e: Exception) {
                 main.post {
+                    UpdateDownloadService.stop(app)
                     if (!move(UpdateEvent.DownloadFailed)) return@post
                     offered = null
                     message = "下载失败：${e.message ?: "更新包不可用"}；请重新检查"
@@ -369,6 +377,9 @@ object HqUpdate {
         resumed = true
         restoreOnce(ctx.applicationContext)
         if (stage == ST_NEED_PERM && staged != null && Updater.canInstall(ctx.applicationContext)) {
+            install(ctx.applicationContext)
+        } else if (stage == ST_READY && staged != null) {
+            // 后台下载在应用不在前台时完成：回到应用后直接进入安装/授权流程
             install(ctx.applicationContext)
         } else if (move(UpdateEvent.ReturnedFromInstaller)) {
             message = "已返回应用，若未安装可重试或取消"

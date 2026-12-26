@@ -51,8 +51,9 @@ public final class ReleaseRustSmoke extends Instrumentation {
             int restore = (Integer) nativeCall(core, "themeRestore", new Class<?>[]{String.class}, "v162_old");
             demand(restore == 3, "themeRestore JNI contract");
             int[] palette = (int[]) nativeCall(core, "themePalette",
-                    new Class<?>[]{int.class, boolean.class}, 2, true);
-            demand(palette != null && palette.length == 14 && palette[12] == 0xE00C0C0E, "palette JNI contract");
+                    new Class<?>[]{long.class, int.class, boolean.class}, 0L, 2, true);
+            demand(palette != null && palette.length == 14 && palette[0] == 0 && palette[12] == 0,
+                    "palette capability gate must return zeros without a session");
 
             int[] demo = (int[]) nativeCall(core, "serviceDisplay", new Class<?>[]{boolean.class}, true);
             int[] missing = (int[]) nativeCall(core, "serviceDisplay", new Class<?>[]{boolean.class}, false);

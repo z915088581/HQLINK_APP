@@ -1,8 +1,28 @@
 package com.hqzl.car
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
+import kotlinx.coroutines.launch
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,20 +52,34 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /* ================= 二级页面 ================= */
 @Composable
-internal fun AppSubpage(route: SubpageRoute, onBack: () -> Unit) {
+internal fun AppSubpage(route: SubpageRoute, onBack: () -> Unit, onOpen: (SubpageRoute) -> Unit = {}) {
     if (route == SubpageRoute.THEMES) {
         ThemeStoreBody(onBack)
+        return
+    }
+    if (route == SubpageRoute.PHOTO) {
+        ParkPhotoPageBody(onBack)
+        return
+    }
+    if (route == SubpageRoute.AID) {
+        SosPageBody(onBack)
+        return
+    }
+    if (route == SubpageRoute.FEEDBACK) {
+        FeedbackPageBody(onBack)
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -65,15 +99,16 @@ internal fun AppSubpage(route: SubpageRoute, onBack: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         when (route) {
             SubpageRoute.DRIVE -> DriveBody()
+            SubpageRoute.PHOTO, SubpageRoute.AID -> Unit // 使用旧版 162 移植的独立整页，见上方。
             SubpageRoute.ALL_CONTROLS -> AllCtrlBody()
             SubpageRoute.ARCHIVE -> ArchiveBody()
             SubpageRoute.PLAN -> PlanBody()
             SubpageRoute.RECORDS -> RecordsBody()
             SubpageRoute.RIGHTS -> RightsBody()
             SubpageRoute.STORE -> StoreBody()
-            SubpageRoute.FEEDBACK -> FeedbackBody()
-            SubpageRoute.PRIVACY -> PrivacyBody()
-            SubpageRoute.ABOUT -> AboutBody()
+            SubpageRoute.FEEDBACK -> Unit // 使用旧版 162 移植的独立整页，见上方。
+            SubpageRoute.PRIVACY -> PrivacyBody(onOpen)
+            SubpageRoute.HISTORY -> HistoryVersionBody()
             SubpageRoute.LOGIN -> LoginBody(onBack)
             SubpageRoute.PROFILE -> ProfileBody()
             SubpageRoute.SYNC -> SyncBody()
@@ -111,7 +146,7 @@ fun DriveBody() {
     val week = summary.bars
     val days = summary.days
     if (summary.guest) {
-        Text("游客演示 · 非实车数据", color = Ink2, fontSize = 12.sp,
+        Text("未登录 · 登录后同步官方行程数据", color = Ink2, fontSize = 12.sp,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
     }
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -156,28 +191,64 @@ fun DriveBody() {
     Spacer(Modifier.height(10.dp))
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column(Modifier.padding(vertical = 2.dp)) {
-            HqCar.tripRows(snapshot).forEach { r -> DarkRow(r.first, r.second) }
+            val tripRows = HqCar.tripRows(snapshot)
+            if (tripRows.isEmpty()) DarkRow("暂无行程记录", "—")
+            else tripRows.forEach { r -> DarkRow(r.first, r.second) }
         }
     }
 }
 
 @Composable
 fun AllCtrlBody() {
-    val groups: List<Pair<String, List<Pair<String, ImageVector>>>> = listOf(
-        "车锁" to listOf("锁车" to Icons.Default.Lock, "解锁" to Icons.Default.LockOpen),
-        "灯光" to listOf("闪灯" to Icons.Default.FlashOn, "寻车" to Icons.Default.NotificationsActive),
-        "舒适" to listOf("空调" to Icons.Default.AcUnit, "座椅加热" to Icons.Default.Person, "天窗" to Icons.Default.Star, "车窗" to Icons.Default.Tune),
-        "车身" to listOf("后备箱" to Icons.Default.Luggage, "后视镜" to Icons.Default.Build, "远程启动" to Icons.Default.Settings, "鸣笛" to Icons.Default.Phone)
+    val ctx = LocalContext.current
+    data class CtrlGroup(val name: String, val items: List<Triple<String, ImageVector, () -> Unit>>)
+    val groups = listOf(
+        CtrlGroup("车锁", listOf(
+            Triple("解锁", Icons.Default.LockOpen) { HqControl.send(ctx, "UNLOCK", "LOCK", "解锁") },
+            Triple("锁车", Icons.Default.Lock) { HqControl.send(ctx, "LOCK", "LOCK", "锁车") },
+            Triple("寻车闪灯", Icons.Default.NotificationsActive) { HqControl.send(ctx, "OPEN", "FIND_VEHICLE", "寻车闪灯") },
+            Triple("闪灯", Icons.Default.FlashOn) { HqControl.send(ctx, "OPEN", "LIGHT_FLASH", "闪灯") },
+        )),
+        CtrlGroup("车身", listOf(
+            Triple("后备箱", Icons.Default.Luggage) { HqControl.toggle(ctx, "TRUNK", "后备箱", HqCar.trunkOpen == true) },
+            Triple("车窗", Icons.Default.Tune) { HqControl.toggle(ctx, "WINDOW", "车窗", HqCar.windowsOpen == true) },
+            Triple("天窗", Icons.Default.Star) { HqControl.toggle(ctx, "SUNROOF", "天窗", HqCar.sunroofOpen == true) },
+            Triple("遮阳帘", Icons.Default.WbSunny) { HqControl.toggle(ctx, "SUNSHADE_SWITCH", "遮阳帘", false) },
+        )),
+        CtrlGroup("空调与空气", listOf(
+            Triple("空调", Icons.Default.AcUnit) { HqControl.toggle(ctx, "AC_CONTROL", "空调", HqCar.acOn == true) },
+            Triple("急速升温", Icons.Default.Whatshot) { HqControl.send(ctx, "OPEN", "RAPID_HEATING", "急速升温") },
+            Triple("急速降温", Icons.Default.AcUnit) { HqControl.send(ctx, "OPEN", "RAPID_COOLING", "急速降温") },
+            Triple("空气净化", Icons.Default.Air) { HqControl.send(ctx, "OPEN", "AIR_PURIFICATION", "空气净化") },
+            Triple("前挡除雾", Icons.Default.Dehaze) { HqControl.send(ctx, "OPEN", "AC_DEFROST", "前挡除雾") },
+            Triple("车内灯", Icons.Default.Lightbulb) { HqControl.send(ctx, "OPEN", "INTERIORLIGHTS", "车内灯") },
+        )),
+        CtrlGroup("座椅与舒适", listOf(
+            Triple("主驾加热", Icons.Default.Person) { HqControl.toggle(ctx, "HOSTSEAT_HEAT", "主驾加热", HqCar.hostHeat == true) },
+            Triple("副驾加热", Icons.Default.PersonOutline) { HqControl.toggle(ctx, "VICESEAT_HEAT", "副驾加热", HqCar.viceHeat == true) },
+            Triple("主驾通风", Icons.Default.Air) { HqControl.toggle(ctx, "DRIVER_SEAT_VENTILATION", "主驾通风", HqCar.driverVent == true) },
+            Triple("副驾通风", Icons.Default.Air) { HqControl.toggle(ctx, "PASSENGER_SEAT_VENTILATION", "副驾通风", HqCar.passengerVent == true) },
+            Triple("后视镜加热", Icons.Default.Build) { HqControl.send(ctx, "OPEN", "EXTERNAL_REARVIEW_MIRROR_HEATING", "后视镜加热") },
+            Triple("远程启动", Icons.Default.Settings) { HqControl.toggle(ctx, "ENGINE", "远程启动", HqCar.engineOn == true) },
+        )),
     )
-    groups.forEach { g ->
-        SectionHead(g.first)
+    val statusLine = if (HqAccount.loggedIn) HqCar.carStateLine else "游客演示 · 未连接实车"
+    Text(statusLine, color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+    if (HqControl.busy) {
+        Text("正在执行：${HqControl.lastLabel}…", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
+    }
+    groups.forEachIndexed { gi, g ->
+        Spacer(Modifier.height(if (gi == 0) 2.dp else 10.dp))
+        SectionHead(g.name)
         Spacer(Modifier.height(10.dp))
         CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             Column(Modifier.padding(vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                g.second.chunked(4).forEach { row ->
+                g.items.chunked(4).forEach { row ->
                     Row(Modifier.fillMaxWidth()) {
                         row.forEach { it ->
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.weight(1f).thTap { it.third() }, horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(Modifier.size(56.dp).clip(CircleShape).background(Chip).border(1.dp, CardLine, CircleShape), contentAlignment = Alignment.Center) {
                                     Icon(it.second, it.first, tint = Ink, modifier = Modifier.size(22.dp))
                                 }
@@ -190,7 +261,6 @@ fun AllCtrlBody() {
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
     }
 }
 
@@ -209,7 +279,8 @@ fun ArchiveBody(
         }
     }
     Spacer(Modifier.height(14.dp))
-    GhostBtn("编辑车辆信息")
+    Text("车辆档案与行驶证/年检信息来自红旗官方云端", color = Ink3, fontSize = 12.sp,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
 }
 
 @Composable
@@ -220,6 +291,7 @@ private fun ServiceSourceNote(note: String) {
 
 @Composable
 fun PlanBody() {
+    val ctx = LocalContext.current
     val service = HqCar.serviceDisplay()
     ServiceSourceNote(service.planNote)
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -251,11 +323,12 @@ fun PlanBody() {
         }
     }
     Spacer(Modifier.height(14.dp))
-    GoldBtn("立即预约维保")
+    GoldBtn("联系门店预约维保") { callDealerService(ctx) }
 }
 
 @Composable
 fun RecordsBody() {
+    val ctx = LocalContext.current
     val service = HqCar.serviceDisplay()
     ServiceSourceNote(service.recordsNote)
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
@@ -264,37 +337,52 @@ fun RecordsBody() {
         }
     }
     Spacer(Modifier.height(14.dp))
-    GhostBtn("索取电子服务单")
+    GhostBtn("联系门店索取电子服务单") { callDealerService(ctx) }
 }
 
 @Composable
 fun RightsBody() {
-    val items = listOf(
-        Triple("原厂质保", "3 年 / 10 万公里", Green),
-        Triple("免费保养", "4 次（已用 2 次）", Green),
-        Triple("道路救援", "24 小时 · 终身免费", Green)
-    )
-    items.forEach {
+    val ctx = LocalContext.current
+    val state = HqRights.state
+    if (state.message1.isNotEmpty()) {
         CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
             Column(Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(it.first, color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
-                    StatusChip("生效中", it.third)
+                    Text("官方服务权益", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp, modifier = Modifier.weight(1f))
+                    StatusChip(if (state.updatedAt > 0) "云端" else "官方", Gold)
                 }
-                Spacer(Modifier.height(5.dp))
-                Text(it.second, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+                Spacer(Modifier.height(10.dp))
+                Text(state.message1, color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
+                if (state.message2.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(state.message2, color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
+    } else {
+        CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+            Column(Modifier.padding(18.dp)) {
+                Text("官方服务权益", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
+                Spacer(Modifier.height(8.dp))
+                val msg = when {
+                    state.loading -> "正在从红旗云端同步服务权益…"
+                    state.error != null -> state.error ?: "服务权益同步失败"
+                    else -> "官方暂未返回权益数据"
+                }
+                Text(msg, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
     }
-    GoldBtn("使用权益 · 预约维保")
+    Spacer(Modifier.height(14.dp))
+    GoldBtn("联系体验中心咨询权益") { callDealerService(ctx) }
 }
 
 @Composable
 fun StoreBody() {
+    val ctx = LocalContext.current
     val service = HqCar.serviceDisplay()
     ServiceSourceNote(service.storeNote)
-    val store = if (service.guest) rememberAsset("www/img/svc_store.jpg") else null
+    val store = rememberAsset("www/img/svc_store.jpg")
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column {
             if (store != null) {
@@ -309,10 +397,11 @@ fun StoreBody() {
     }
     Spacer(Modifier.height(14.dp))
     Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp)).background(Color(0x14D4B26A)).border(1.dp, Color(0x4DD4B26A), RoundedCornerShape(26.dp)), contentAlignment = Alignment.Center) {
+        val dealer = HqDealer.state.primary
+        Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp)).background(Color(0x14D4B26A)).border(1.dp, Color(0x4DD4B26A), RoundedCornerShape(26.dp)).thTap { dialPhone(ctx, dealer?.phone.orEmpty()) }, contentAlignment = Alignment.Center) {
             Text("拨打电话", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         }
-        Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(listOf(Gold, Gold2))), contentAlignment = Alignment.Center) {
+        Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(listOf(Gold, Gold2))).thTap { openDealerMap(ctx, dealer) }, contentAlignment = Alignment.Center) {
             Text("导航前往", color = PillOnInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -320,34 +409,24 @@ fun StoreBody() {
 
 @Composable
 fun FeedbackBody() {
-    Text("问题描述", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 24.dp))
-    Spacer(Modifier.height(8.dp))
-    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(150.dp).clip(RoundedCornerShape(16.dp)).background(Chip).border(1.dp, CardLine, RoundedCornerShape(16.dp)).padding(14.dp)) {
-        Text("请描述你遇到的问题或建议…", color = Ink3, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-    }
-    Spacer(Modifier.height(14.dp))
-    Text("联系方式（选填）", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 24.dp))
-    Spacer(Modifier.height(8.dp))
-    Field("手机号 / 邮箱", Modifier.padding(horizontal = 24.dp).fillMaxWidth())
-    Spacer(Modifier.height(16.dp))
-    GoldBtn("提交反馈")
+    FeedbackPageBody(onBack = {})
 }
 
 @Composable
-fun PrivacyBody() {
+internal fun PrivacyBody(onOpen: (SubpageRoute) -> Unit = {}) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { HqBio.refresh(ctx) }
+
+    PrivacySectionTitle("账号安全", "锁车安全码按当前官方账号保存，验证码与同步码统一管理")
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column(Modifier.padding(vertical = 2.dp)) {
-            DarkRow("位置权限", "已开启")
-            DarkRow("相机权限", "未授权")
-            DarkRow("通知", "未开启")
-            DarkRow("指纹 / 生物识别", HqBio.statusText) { hqFingerprintQuickAction(ctx) }
-            DarkRow("隐私政策")
-            DarkRow("用户协议")
+            DarkRow("重置安全码", "修改锁车安全码") { onOpen(SubpageRoute.LOGIN) }
+            DarkRow("多设备同步登录", if (HqAccount.loggedIn) "扫码 / 同步码" else "登录后可用") { onOpen(SubpageRoute.SYNC) }
         }
     }
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(16.dp))
+
+    PrivacySectionTitle("生物识别", "验证通过后才允许快速查看与敏感操作")
     // 真实指纹验证卡片（非经典主题）：检测硬件/录入状态，支持开启、验证一次、关闭、跳系统录入设置
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column(Modifier.padding(18.dp)) {
@@ -393,261 +472,272 @@ fun PrivacyBody() {
 }
 
 @Composable
-fun AboutBody() {
-    val ctx = LocalContext.current
-    val ver = remember { HqUpdate.currentVersion(ctx) }
-    val stage = HqUpdate.stage
-    val verTag = remember(ver) { updateVersionTag(ver) }
-    val rawOffer = HqUpdate.versionForDisplay
-    val offerTag = remember(rawOffer) { updateVersionTag(rawOffer) }
-    val transfer = HqUpdate.transfer
-    LaunchedEffect(Unit) { if (HqUpdate.stage == HqUpdate.ST_IDLE) HqUpdate.check(ctx) }
-    Spacer(Modifier.height(12.dp))
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(76.dp).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Gold, Gold2))), contentAlignment = Alignment.Center) {
-            Text("旗", color = PillOnInk, fontSize = 34.sp, fontWeight = FontWeight.Black)
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("红旗LINK", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+private fun PrivacySectionTitle(title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 8.dp)) {
+        Text(title, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
         Spacer(Modifier.height(3.dp))
-        GoldRule()
-        Spacer(Modifier.height(6.dp))
-        Text("$verTag · 红旗智联车控伴侣", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-    }
-    Spacer(Modifier.height(20.dp))
-    CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-        Column(Modifier.padding(vertical = 2.dp)) {
-            DarkRow("当前版本", verTag)
-            DarkRow(
-                "检查更新",
-                when (stage) {
-                    HqUpdate.ST_CHECKING -> "检查中…"
-                    HqUpdate.ST_LATEST -> "已是最新"
-                    HqUpdate.ST_AVAILABLE -> "发现 $offerTag"
-                    HqUpdate.ST_DOWNLOADING -> transfer.percent?.let { "下载中 $it%" } ?: "下载中"
-                    HqUpdate.ST_VALIDATING, HqUpdate.ST_RESTORING -> "处理更新"
-                    HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> "待安装"
-                    HqUpdate.ST_RESTORE_ERROR -> "待安装包暂未恢复"
-                    HqUpdate.ST_ERROR -> "失败 · 点击重试"
-                    else -> "点击检查"
-                }
-            ) { if (stage != HqUpdate.ST_CHECKING && stage != HqUpdate.ST_DOWNLOADING) HqUpdate.check(ctx) }
-            DarkRow("用户协议")
-            DarkRow("隐私政策")
-            DarkRow("开源许可")
-        }
-    }
-    Spacer(Modifier.height(12.dp))
-    // 在线更新面板：检测结果 → 下载进度 → 自动唤起安装（新版本可用时展示）
-    when (stage) {
-        HqUpdate.ST_AVAILABLE -> {
-            CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                Column(Modifier.padding(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("发现新版本", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.clip(RoundedCornerShape(50)).background(Gold).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text(offerTag, color = PillOnInk, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (HqUpdate.notes.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(HqUpdate.notes, color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                    val sz = hqFmtSize(HqUpdate.offeredSize)
-                    Spacer(Modifier.height(8.dp))
-                    Text(if (sz.isNotEmpty()) "安装包大小 $sz · 应用内直接下载安装" else "应用内直接下载并安装", color = Ink3, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            GoldBtn("立即下载并安装") { HqUpdate.download(ctx) }
-        }
-        HqUpdate.ST_DOWNLOADING -> {
-            CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                Column(Modifier.padding(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("正在下载 $offerTag", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        Text(transfer.percent?.let { "$it%" } ?: "大小未知", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Black)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Track)) {
-                        if (transfer.percent != null) {
-                            Box(
-                                Modifier.fillMaxHeight().fillMaxWidth(transfer.fraction).clip(RoundedCornerShape(4.dp))
-                                    .background(Brush.horizontalGradient(listOf(Gold2, Gold)))
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    val szLine = buildString {
-                        append("已下载 ")
-                        append(hqFmtSize(transfer.bytes).ifEmpty { "0 B" })
-                        if (transfer.knownTotal > 0) append(" / " + hqFmtSize(transfer.knownTotal))
-                    }
-                    Text("$szLine · 下载完成后自动唤起安装", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-        HqUpdate.ST_VALIDATING, HqUpdate.ST_RESTORING -> {
-            Text(HqUpdate.message ?: "正在处理更新…", color = Ink2, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
-        }
-        HqUpdate.ST_READY, HqUpdate.ST_INSTALLING, HqUpdate.ST_NEED_PERM -> {
-            CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                Column(Modifier.padding(18.dp)) {
-                    Text(
-                        when (stage) {
-                            HqUpdate.ST_NEED_PERM -> "需要授权「安装未知应用」"
-                            HqUpdate.ST_INSTALLING -> "安装器已唤起"
-                            else -> "新版本 $offerTag 已下载"
-                        },
-                        color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(HqUpdate.message ?: "点击下方按钮安装", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            if (stage != HqUpdate.ST_INSTALLING) {
-                GoldBtn(if (stage == HqUpdate.ST_NEED_PERM) "去授权并继续安装" else "立即安装") { HqUpdate.install(ctx) }
-            }
-            GhostBtn("取消本次安装") { HqUpdate.cancelInstall(ctx) }
-        }
-        HqUpdate.ST_RESTORE_ERROR -> {
-            Text(HqUpdate.message ?: "暂时无法恢复安装包", color = Ink2, fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
-            GhostBtn("重试恢复") { HqUpdate.retryRestore(ctx) }
-            GhostBtn("放弃本次更新") { HqUpdate.forgetFailedRestore(ctx) }
-        }
-        HqUpdate.ST_ERROR -> {
-            CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                Column(Modifier.padding(18.dp)) {
-                    Text(HqUpdate.message ?: "检查更新失败", color = Color(0xFFE5484D), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            GhostBtn("重试") {
-                HqUpdate.check(ctx)
-            }
-        }
-        HqUpdate.ST_LATEST, HqUpdate.ST_CHECKING -> {
-            HqUpdate.message?.let { m ->
-                Text(m, color = if (stage == HqUpdate.ST_LATEST) Green else Ink2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp), textAlign = TextAlign.Center)
-            }
-        }
-    }
-    Spacer(Modifier.height(20.dp))
-    if (!HqAccount.loggedIn) {
-        Text("© 2026 红旗LINK · 本地模拟数据，仅用于体验", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Text(subtitle, color = Ink2, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
     }
 }
-
 @Composable
 fun ThemeStoreBody(onBack: () -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { HqThemeStore.load(ctx) }
     val cur = HqThemeState.current
     val list = HqThemeStore.themes
-    var cat by remember { mutableStateOf(0) }
-    val projection = remember(list, cat) { projectThemeStore(list, cat) }
-    val activeCat = projection.active
-    LaunchedEffect(activeCat, cat) { if (cat != activeCat) cat = activeCat }
-    val shown = projection.themes
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 50.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(key = "theme-store-header", span = { GridItemSpan(maxLineSpan) }) {
-            Column(Modifier.fillMaxWidth()) {
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RoundIcon(Icons.Default.ArrowBack, Ink, onBack)
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text("主题商店", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp)
-                        Spacer(Modifier.height(3.dp))
-                        GoldRule()
+    // 分类由云端清单下发，再整理合并为「天空 / 暗色 / 杂志 / 概念」4 个大类；点击大类才展开主题。
+    val cats = HqThemeStore.categories
+    val groups = remember(list, cats) { mergedThemeGroups(list, cats) }
+    var expanded by remember { mutableStateOf<String?>(null) }
+    var sub by remember { mutableStateOf<String?>(null) }
+    // 商店用干净的调色板底色，不再叠加带界面残影的模糊壁纸，保证卡片/文字可读。
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg0, Bg1)))) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 50.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "theme-store-header", span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RoundIcon(Icons.Default.ArrowBack, Ink, onBack)
+                        Spacer(Modifier.width(14.dp))
+                        Column {
+                            Text("主题商店", color = Ink, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp)
+                            Spacer(Modifier.height(3.dp))
+                            GoldRule()
+                        }
                     }
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("共 ${list.size} 套主题", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.weight(1f))
+                        Text("当前：${cur.name}", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        when {
+                            HqThemeStore.loading && !HqThemeStore.loaded -> "正在从云端获取主题列表…"
+                            HqThemeStore.error != null -> "云端加载失败：${HqThemeStore.error} · 点击重试"
+                            else -> "点击分类展开 · 再选小区分 · 点击主题立即应用"
+                        },
+                        color = if (HqThemeStore.error != null) Color(0xFFE5484D) else Ink3,
+                        fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.thTap { HqThemeStore.load(ctx, true) }
+                    )
+                    Spacer(Modifier.height(14.dp))
                 }
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("共 ${list.size} 套主题", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    Text("当前：${cur.name}", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (groups.isEmpty()) {
+                items(list, key = { "theme:" + it.id }) { t ->
+                    ThemeCard(t, t.id == cur.id) { HqThemeState.apply(ctx, t) }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    when {
-                        HqThemeStore.loading && !HqThemeStore.loaded -> "正在从云端获取主题列表…"
-                        HqThemeStore.error != null -> "云端加载失败：${HqThemeStore.error} · 点击重试"
-                        else -> "点击刷新主题和图片 · 点击主题立即应用"
-                    },
-                    color = if (HqThemeStore.error != null) Color(0xFFE5484D) else Ink3,
-                    fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.thTap { HqThemeStore.load(ctx, true) }
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    themeCategoryLabels.forEachIndexed { k, label ->
-                        val n = projection.counts[k]
-                        if (k == 0 || n > 0) {
-                            val sel = activeCat == k
-                            Row(
-                                Modifier.clip(RoundedCornerShape(50))
-                                    .background(if (sel) Gold else Card)
-                                    .border(1.dp, if (sel) Gold else CardLine, RoundedCornerShape(50))
-                                    .thTap { cat = k }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+            } else {
+                groups.forEach { g ->
+                    item(key = "group:" + g.key, span = { GridItemSpan(maxLineSpan) }) {
+                        val isOpen = expanded == g.key
+                        val arrow by animateFloatAsState(if (isOpen) 180f else 0f, tween(220), label = "catArrow")
+                        val border by animateColorAsState(if (isOpen) Gold else CardLine, tween(240), label = "catCardBd")
+                        val subs = g.subs
+                        val activeSub = sub?.takeIf { s -> subs.any { it.label == s } }
+                        val shown = if (activeSub == null) g.themes else g.themes.filter { it.sub == activeSub }
+                        Column(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Card)
+                                    .border(1.dp, border, RoundedCornerShape(20.dp))
+                                    .thTap {
+                                        if (isOpen) {
+                                            expanded = null; sub = null
+                                        } else {
+                                            expanded = g.key; sub = null
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
-                                Text(label, color = if (sel) Color(0xFF17181E) else Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.width(5.dp))
-                                Text("$n", color = if (sel) Color(0x9917181E) else Ink3, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.Bottom) {
+                                            Text(g.name, color = Ink, fontSize = 19.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.3).sp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("${g.themes.size} 套", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 2.dp))
+                                            Spacer(Modifier.width(10.dp))
+                                            Row(Modifier.padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                g.themes.take(6).forEach { t ->
+                                                    Box(Modifier.size(8.dp).clip(CircleShape).background(t.accent))
+                                                }
+                                                if (g.themes.size > 6) {
+                                                    Text("+${g.themes.size - 6}", color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            subs.joinToString(" · ") { it.label }.ifEmpty { "点击展开" },
+                                            color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(
+                                        Modifier.size(32.dp).clip(CircleShape).background(if (isOpen) Gold.copy(alpha = 0.18f) else Chip),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown, if (isOpen) "收起" else "展开",
+                                            tint = if (isOpen) Gold else Ink2,
+                                            modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = arrow }
+                                        )
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(
+                                visible = isOpen,
+                                enter = fadeIn(tween(180)) + expandVertically(tween(260)),
+                                exit = fadeOut(tween(120)) + shrinkVertically(tween(200)),
+                            ) {
+                                Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                                    if (subs.size > 1) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(bottom = 10.dp).horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SubChip("全部", g.themes.size, activeSub == null) { sub = null }
+                                            subs.forEach { sg ->
+                                                SubChip(sg.label, sg.count, activeSub == sg.label) { sub = sg.label }
+                                            }
+                                        }
+                                    }
+                                    shown.chunked(2).forEachIndexed { rowIndex, row ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            row.forEach { t ->
+                                                Box(Modifier.weight(1f)) {
+                                                    ThemeCard(t, t.id == cur.id) { HqThemeState.apply(ctx, t) }
+                                                }
+                                            }
+                                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                                        }
+                                        if (rowIndex < (shown.size - 1) / 2) Spacer(Modifier.height(12.dp))
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
             }
         }
-        items(shown, key = { "theme:" + it.id }) { t ->
-            Box {
-            val on = t.id == cur.id
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Card)
-                    .border(if (on) 2.dp else 1.dp, if (on) Gold else CardLine, RoundedCornerShape(18.dp))
-                    .thTap { HqThemeState.apply(ctx, t) }
-            ) {
-                val preview = rememberThemeImageState("thumb", t.id)
-                Box(Modifier.fillMaxWidth().height(216.dp).background(Chip)) {
-                    if (preview.image != null) Image(preview.image, t.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(if (preview.loading) "图片加载中…" else "暂无预览", color = Ink3, fontSize = 11.sp)
-                    }
-                    if (on) {
-                        Box(
-                            Modifier.align(Alignment.TopEnd).padding(8.dp)
-                                .clip(RoundedCornerShape(50)).background(Gold)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) { Text("使用中", color = Color(0xFF17181E), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
-                    }
+    }
+}
+
+@Composable
+private fun CatChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Gold else Card, tween(240), label = "catBg")
+    val bd by animateColorAsState(if (selected) Gold else CardLine, tween(240), label = "catBd")
+    Row(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, bd, RoundedCornerShape(50))
+            .thTap { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = if (selected) Color(0xFF17181E) else Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.width(5.dp))
+        Text("$count", color = if (selected) Color(0x9917181E) else Ink3, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun SubChip(label: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Gold.copy(alpha = 0.18f) else Card, tween(220), label = "subBg")
+    val bd by animateColorAsState(if (selected) Gold else CardLine, tween(220), label = "subBd")
+    Row(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, bd, RoundedCornerShape(50))
+            .thTap { onClick() }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = if (selected) Gold else Ink2, fontSize = 12.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Spacer(Modifier.width(4.dp))
+        Text("$count", color = if (selected) Gold.copy(alpha = 0.75f) else Ink3, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ThemeCard(t: HqTheme, on: Boolean, onApply: () -> Unit) {
+    val borderColor by animateColorAsState(if (on) Gold else CardLine, tween(280), label = "themeBorder")
+    val borderWidth by animateDpAsState(if (on) 2.dp else 1.dp, tween(280), label = "themeBorderW")
+    // 选中动画：生效瞬间新卡片 88% → 回弹 100%，预览图闪白，金色光环扩散，徽章弹性浮现。
+    val pop = remember { Animatable(1f) }
+    val ring = remember { Animatable(1f) }
+    val flash = remember { Animatable(0f) }
+    var wasOn by remember { mutableStateOf(on) }
+    LaunchedEffect(on) {
+        if (on && !wasOn) {
+            pop.snapTo(0.88f)
+            ring.snapTo(0f)
+            flash.snapTo(1f)
+            launch { pop.animateTo(1f, spring(dampingRatio = 0.38f, stiffness = Spring.StiffnessMediumLow)) }
+            launch { ring.animateTo(1f, tween(560)) }
+            launch { flash.animateTo(0f, tween(520)) }
+        }
+        wasOn = on
+    }
+    val badge by animateFloatAsState(
+        targetValue = if (on) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.4f, stiffness = Spring.StiffnessMedium),
+        label = "themeBadge"
+    )
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth()
+                .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                .clip(RoundedCornerShape(18.dp))
+                .background(Card)
+                .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
+                .thTap { onApply() }
+        ) {
+            val preview = rememberThemeImageState("thumb", t.id)
+            Box(Modifier.fillMaxWidth().height(216.dp).background(Chip)) {
+                if (preview.image != null) Image(preview.image, t.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (preview.loading) "图片加载中…" else "暂无预览", color = Ink3, fontSize = 11.sp)
                 }
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(12.dp).background(t.accent, CircleShape))
-                    Spacer(Modifier.width(8.dp))
-                    Text(t.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    Text(themeStyleName(t) + " · " + if (t.dark) "深色" else "浅色", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                if (flash.value > 0.01f) {
+                    Box(Modifier.matchParentSize().background(Color.White.copy(alpha = 0.42f * flash.value)))
+                }
+                if (badge > 0.01f) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd).padding(8.dp)
+                            .graphicsLayer { scaleX = badge; scaleY = badge; alpha = badge }
+                            .clip(RoundedCornerShape(50)).background(Gold)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) { Text("使用中", color = Color(0xFF17181E), fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                 }
             }
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(12.dp).background(t.accent, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(t.name, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    t.sub.ifBlank { themeStyleName(t) } + " · " + if (t.dark) "深色" else "浅色",
+                    color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                )
             }
+        }
+        if (ring.value < 0.999f) {
+            val fade = (1f - ring.value).coerceIn(0f, 1f)
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { scaleX = 1f + 0.04f * ring.value; scaleY = 1f + 0.04f * ring.value; alpha = fade }
+                    .border(2.dp, Gold, RoundedCornerShape(18.dp))
+            )
         }
     }
 }
@@ -684,7 +774,7 @@ fun LoginBody(onBack: () -> Unit) {
             wait -= 1
         }
     }
-    if (HqAccount.loggedIn) {
+    if (HqAccount.loggedIn && !HqAccount.sessionExpired) {
         Spacer(Modifier.height(8.dp))
         Text("已登录", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp, modifier = Modifier.padding(horizontal = 24.dp))
         Spacer(Modifier.height(3.dp))
@@ -719,6 +809,10 @@ fun LoginBody(onBack: () -> Unit) {
     Text("欢迎回来", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp, modifier = Modifier.padding(horizontal = 24.dp))
     Spacer(Modifier.height(3.dp))
     Text("登录后同步车辆 · 账号 · 服务数据", color = Ink2, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 24.dp))
+    if (HqAccount.sessionExpired) {
+        Spacer(Modifier.height(8.dp))
+        Text("当前登录已过期，请重新获取验证码登录", color = Color(0xFFE5484D), fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 24.dp))
+    }
     Spacer(Modifier.height(16.dp))
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column(Modifier.padding(18.dp)) {

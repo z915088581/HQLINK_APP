@@ -12,13 +12,14 @@ SOURCES = ROOT / "app/src/main/java/com/hqzl/car"
 TESTS = ROOT / "tools/tests"
 RUST = ROOT / "native/theme-core"
 REGISTRY = RUST / "registry"
+ANDROID_STUBS = TESTS / "android_stubs"
 
 # Group sources explicitly; do not compile Android code (the UI smoke suite owns that).
 SOURCES_KOTLIN = (
     "NavigationAction", "ThemeStoreProjection", "ThemeCatalogPolicy", "ThemeImageCachePolicy",
     "ClockPresentation", "UpdatePresentation", "CarouselPolicy", "DrivingOverview", "DrivingSummary",
     "HqTrip", "VehicleResponseParser", "VehicleRepository", "VehicleReadTransport", "VehicleReadHttp", "VehicleVinLookup",
-    "PaletteArgb", "ServiceDisplay", "TelemetryTimePolicy", "ThemeProfiles", "ThemeSelectionPolicy", "VehicleDisplay", "VehicleRefresh",
+    "PaletteArgb", "HqSessionHandle", "ServiceDisplay", "TelemetryTimePolicy", "ThemeProfiles", "ThemeSelectionPolicy", "VehicleDisplay", "VehicleRefresh",
 )
 NATIVE_ONLY = ("CatalogPolicySmoke", "ImageCachePolicySmoke", "DisplayProjectionSmoke")
 HOST_ONLY = ("VehicleRefreshSmoke", "VehicleReadTransportSmoke", "VehicleReadHttpSmoke", "VehicleVinAuthoritySmoke")
@@ -60,8 +61,9 @@ def main():
         out, empty = Path(temp) / "classes", Path(temp) / "empty"
         out.mkdir()
         empty.mkdir()
-        run([javac, "-encoding", "UTF-8", "-d", out, SOURCES / "RustAppCore.java",
-             SOURCES / "RustThemeManifest.java", TESTS / "ThemeManifestJniSmoke.java"])
+        run([javac, "-encoding", "UTF-8", "-d", out, ANDROID_STUBS / "android/content/Context.java",
+             SOURCES / "RustAppCore.java", SOURCES / "HqGuard.java", SOURCES / "RustThemeManifest.java",
+             TESTS / "ThemeManifestJniSmoke.java"])
         kotlin = [SOURCES / (name + ".kt") for name in SOURCES_KOTLIN]
         fixtures = [TESTS / (name + ".kt") for name in (*NATIVE_ONLY, *HOST_ONLY, *DUAL)]
         classpath = os.pathsep.join((stdlibs[0], json_jars[0], str(out), str(REGISTRY)))

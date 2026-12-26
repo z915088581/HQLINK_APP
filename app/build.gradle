@@ -13,8 +13,10 @@ android {
         applicationId "com.YUMI.hqlink"
         minSdk 26
         targetSdk 34
-        versionCode 180
-        versionName "0.0.0.180"
+        def hqVersionCode = (project.findProperty("hqVersionCode") ?: "204").toString().toInteger()
+        def hqVersionName = (project.findProperty("hqVersionName") ?: "0.0.0." + hqVersionCode).toString()
+        versionCode hqVersionCode
+        versionName hqVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -151,3 +153,4 @@ def verifyRustCore = tasks.register('verifyRustCore', Exec) {
     }
 }
 tasks.named('check') { dependsOn(verifyRustCore) }
+

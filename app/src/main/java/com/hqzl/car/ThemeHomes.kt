@@ -51,11 +51,13 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun ThemeCustomHome(layoutKey: String, onOpen: (String) -> Unit): Boolean {
     when (layoutKey) {
-        "sky2" -> THSky2(onOpen)
-        "sky3" -> THSky3(onOpen)
-        "sky4" -> THSky4(onOpen)
-        "mist" -> THMist(onOpen)
-        "snow" -> THSnow(onOpen)
+        // 天空系 6 套：按 ui_concepts 宣传图重做（ThemeHomesSky.kt）
+        "m2" -> SkyHomeM2(onOpen)
+        "sky2" -> SkyHomeCoast(onOpen)
+        "sky3" -> SkyHomeClear(onOpen)
+        "sky4" -> SkyHomeDusk(onOpen)
+        "mist" -> SkyHomeMist(onOpen)
+        "snow" -> SkyHomeSnow(onOpen)
         "e" -> THE(onOpen)
         "door1" -> THDoor1(onOpen)
         "status1" -> THStatus1(onOpen)
@@ -133,8 +135,9 @@ internal fun THCircle(label: String, icon: ImageVector, active: Boolean = false,
 
 @Composable
 internal fun THBar(mod: Modifier, frac: Float, color: Color = Gold) {
+    val f = if (frac > 0f) frac.coerceIn(0.02f, 1f) else 0f
     Box(mod.height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x22000000))) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(frac.coerceIn(0.02f, 1f)).clip(RoundedCornerShape(3.dp)).background(Brush.horizontalGradient(listOf(color.copy(alpha = 0.55f), color))))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(f).clip(RoundedCornerShape(3.dp)).background(Brush.horizontalGradient(listOf(color.copy(alpha = 0.55f), color))))
     }
 }
 
@@ -146,7 +149,7 @@ internal fun THRing(mod: Modifier, frac: Float, label: String, sub: String, colo
             val tl = Offset(stroke / 2, stroke / 2)
             val sz = Size(size.width - stroke, size.height - stroke)
             drawArc(Color(0x22000000), 0f, 360f, false, tl, sz, style = Stroke(stroke))
-            drawArc(color, -90f, 360f * frac.coerceIn(0.01f, 1f), false, tl, sz, style = Stroke(stroke, cap = StrokeCap.Round))
+            if (frac > 0f) drawArc(color, -90f, 360f * frac.coerceIn(0.01f, 1f), false, tl, sz, style = Stroke(stroke, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp)
@@ -223,7 +226,7 @@ fun THSky2(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().thTap { onOpen("archive") }) {
             THCar(Modifier.fillMaxWidth(), 210.dp)
             Row(
                 Modifier.align(Alignment.BottomStart).padding(start = 24.dp, bottom = 6.dp).clip(RoundedCornerShape(50)).background(Color(0xE6FFFFFF)).padding(horizontal = 12.dp, vertical = 7.dp),
@@ -241,14 +244,14 @@ fun THSky2(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             THCircle("车锁", Icons.Default.Lock) { onOpen("allctrl") }
-            THCircle("空调", Icons.Default.AcUnit) { onOpen("allctrl") }
-            THCircle("寻车", Icons.Default.LocationOn) { onOpen("allctrl") }
-            THCircle("后备箱", Icons.Default.KeyboardArrowUp) { onOpen("allctrl") }
-            THCircle("车窗", Icons.Default.Star) { onOpen("allctrl") }
+            THCircle("空调", Icons.Default.AcUnit) { HqControl.toggleAc() }
+            THCircle("寻车", Icons.Default.LocationOn) { HqControl.findCar() }
+            THCircle("后备箱", Icons.Default.KeyboardArrowUp) { HqControl.toggleTrunk() }
+            THCircle("车窗", Icons.Default.Star) { HqControl.toggleWindow() }
         }
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            THGlass(Modifier.weight(1f), 22.dp) {
+            THGlass(Modifier.weight(1f).thTap { onOpen("drive") }, 22.dp) {
                 Column(Modifier.padding(16.dp)) {
                     Text("本周里程", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
@@ -257,10 +260,10 @@ fun THSky2(onOpen: (String) -> Unit) {
                         Text(" km", color = Ink2, fontSize = 11.sp, modifier = Modifier.padding(bottom = 5.dp))
                     }
                     Spacer(Modifier.height(10.dp))
-                    THBar(Modifier.fillMaxWidth(), 0.62f)
+                    THBar(Modifier.fillMaxWidth(), if (HqCar.weekKmText == "—") 0f else (HqCar.weekKmInt / 300f).coerceIn(0.03f, 1f))
                 }
             }
-            THGlass(Modifier.weight(1f), 22.dp) {
+            THGlass(Modifier.weight(1f).thTap { onOpen("archive") }, 22.dp) {
                 Column(Modifier.padding(16.dp)) {
                     Text("车况", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
@@ -269,7 +272,7 @@ fun THSky2(onOpen: (String) -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.dp).background(Green, CircleShape))
                         Spacer(Modifier.width(5.dp))
-                        Text(if (HqAccount.loggedIn) HqCar.healthNote else "4 项检测全部正常", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(HqCar.healthNote, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -297,14 +300,14 @@ fun THSky3(onOpen: (String) -> Unit) {
                 Text(HqCar.locPillText, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().thTap { onOpen("archive") }) {
             THCar(Modifier.fillMaxWidth(), 232.dp)
             Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).clip(RoundedCornerShape(50)).background(Color(0xCCFFFFFF)).padding(horizontal = 12.dp, vertical = 5.dp)) {
-                Text("P 档 · 已驻车", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(HqCar.carStateLine, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(8.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("drive") }, 26.dp) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
                 THGaugeRow("续航里程", HqCar.rangeText, HqCar.rangeUnit.let { if (it.isEmpty()) it else " $it" }, HqCar.rangeFrac)
                 Spacer(Modifier.height(14.dp))
@@ -314,7 +317,7 @@ fun THSky3(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp).thTap { onOpen("drive") }, verticalAlignment = Alignment.CenterVertically) {
             THStatMini(Modifier.weight(1f), "胎压", HqCar.tireText, HqCar.tireUnit)
             Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
             THStatMini(Modifier.weight(1f), "车内", HqCar.cabinTempText, "°C")
@@ -378,7 +381,7 @@ fun THSky4(onOpen: (String) -> Unit) {
             RoundIcon(Icons.Default.Palette, Gold) { onOpen("themes") }
         }
         Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(228.dp).clip(RoundedCornerShape(30.dp))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(228.dp).clip(RoundedCornerShape(30.dp)).thTap { onOpen("archive") }) {
             if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x00FFB27A), Color(0x66B24A5A)))))
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
@@ -386,7 +389,7 @@ fun THSky4(onOpen: (String) -> Unit) {
                     Text(HqCar.rangeText, color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.Black, letterSpacing = (-1.4).sp)
                     Text(" km 续航", color = Color(0xE6FFFFFF), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 9.dp))
                 }
-                Text("${HqCar.carName}  2.5D 车门状态", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text("${HqCar.carName} · ${HqCar.lockShort}", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
             Box(Modifier.align(Alignment.TopStart).padding(14.dp).clip(RoundedCornerShape(50)).background(Color(0xCCFFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp)) {
                 Text(HqCar.onlineText, color = Color(0xFFB24A5A), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -395,9 +398,9 @@ fun THSky4(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             THCircle("车锁", Icons.Default.Lock) { onOpen("allctrl") }
-            THCircle("空调", Icons.Default.AcUnit) { onOpen("allctrl") }
-            THCircle("闪灯", Icons.Default.FlashOn) { onOpen("allctrl") }
-            THCircle("寻车", Icons.Default.LocationOn) { onOpen("allctrl") }
+            THCircle("空调", Icons.Default.AcUnit) { HqControl.toggleAc() }
+            THCircle("闪灯", Icons.Default.FlashOn) { HqControl.flash() }
+            THCircle("寻车", Icons.Default.LocationOn) { HqControl.findCar() }
             THCircle("服务", Icons.Default.Build) { onOpen("plan") }
         }
         Spacer(Modifier.height(14.dp))
@@ -414,7 +417,7 @@ fun THSky4(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("drive") }, 22.dp) {
             Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 THStatMini(Modifier.weight(1f), "电量", HqCar.batteryText, HqCar.batteryUnit)
                 Box(Modifier.width(1.dp).height(28.dp).background(Color(0x1A000000)))
@@ -446,20 +449,20 @@ fun THMist(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().thTap { onOpen("archive") }) {
             THCar(Modifier.fillMaxWidth(), 230.dp)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x00FFFFFF), Color(0x33FFFFFF), Color(0x66FFFFFF)))))
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            THCircle("解锁", Icons.Default.LockOpen) { onOpen("allctrl") }
-            THCircle("空调", Icons.Default.AcUnit) { onOpen("allctrl") }
-            THCircle("寻车", Icons.Default.LocationOn) { onOpen("allctrl") }
+            THCircle("解锁", Icons.Default.LockOpen) { HqControl.unlock() }
+            THCircle("空调", Icons.Default.AcUnit) { HqControl.toggleAc() }
+            THCircle("寻车", Icons.Default.LocationOn) { HqControl.findCar() }
             THCircle("服务", Icons.Default.Build) { onOpen("plan") }
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            THGlass(Modifier.weight(1f), 20.dp, 0.82f) {
+            THGlass(Modifier.weight(1f).thTap { onOpen("drive") }, 20.dp, 0.82f) {
                 Column(Modifier.padding(16.dp)) {
                     Text("剩余续航", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(3.dp))
@@ -469,7 +472,7 @@ fun THMist(onOpen: (String) -> Unit) {
                     }
                 }
             }
-            THGlass(Modifier.weight(1f), 20.dp, 0.82f) {
+            THGlass(Modifier.weight(1f).thTap { onOpen("allctrl") }, 20.dp, 0.82f) {
                 Column(Modifier.padding(16.dp)) {
                     Text("车内温度", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(3.dp))
@@ -503,9 +506,9 @@ fun THSnow(onOpen: (String) -> Unit) {
             Text("静 谧 出 行", color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 4.sp)
         }
         Spacer(Modifier.height(8.dp))
-        THCar(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 240.dp)
+        THCar(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("archive") }, 240.dp)
         Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 30.dp).thTap { onOpen("drive") }, verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(HqCar.rangeText, color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Light)
                 Text("km 续航", color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
@@ -543,8 +546,9 @@ fun THSnow(onOpen: (String) -> Unit) {
    ============================================================ */
 @Composable
 fun THE(onOpen: (String) -> Unit) {
+    val ctx = LocalContext.current
     val car = rememberAsset("www/img/car_h5.png")
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     val cream = Color(0xFFF3EEE4)
     val line = Color(0x33B7332A)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -557,11 +561,11 @@ fun THE(onOpen: (String) -> Unit) {
             Text(HqCar.carName, color = Color(0xFFB7332A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(14.dp))
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(22.dp)).background(cream).border(1.5.dp, line, RoundedCornerShape(22.dp))) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).clip(RoundedCornerShape(22.dp)).background(cream).border(1.5.dp, line, RoundedCornerShape(22.dp)).thTap { onOpen("archive") }) {
             Box(Modifier.fillMaxWidth().height(180.dp)) {
                 if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
                 Box(Modifier.align(Alignment.TopEnd).padding(12.dp).clip(RoundedCornerShape(50)).background(Color(0xFFB7332A)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                    Text(if (locked) "已闭锁" else "已解锁", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(HqCar.lockShort, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -573,15 +577,19 @@ fun THE(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        LockSlider(locked) { locked = !locked }
+        LockSlider(locked) {
+            val next = !(locked ?: false)
+            locked = next
+            HqControl.send(ctx, if (next) "LOCK" else "UNLOCK", "LOCK", if (next) "锁车" else "解锁")
+        }
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            THCircle("闪灯", Icons.Default.FlashOn) { onOpen("allctrl") }
-            THCircle("鸣笛", Icons.Default.Notifications) { onOpen("allctrl") }
-            THCircle("寻车", Icons.Default.LocationOn) { onOpen("allctrl") }
-            THCircle("空调", Icons.Default.AcUnit) { onOpen("allctrl") }
-            THCircle("后备箱", Icons.Default.KeyboardArrowUp) { onOpen("allctrl") }
-            THCircle("车窗", Icons.Default.Star) { onOpen("allctrl") }
+            THCircle("闪灯", Icons.Default.FlashOn) { HqControl.flash() }
+            THCircle("鸣笛", Icons.Default.Notifications) { HqControl.findCar() }
+            THCircle("寻车", Icons.Default.LocationOn) { HqControl.findCar() }
+            THCircle("空调", Icons.Default.AcUnit) { HqControl.toggleAc() }
+            THCircle("后备箱", Icons.Default.KeyboardArrowUp) { HqControl.toggleTrunk() }
+            THCircle("车窗", Icons.Default.Star) { HqControl.toggleWindow() }
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -611,9 +619,10 @@ private fun THEMetric(mod: Modifier, k: String, v: String, u: String) {
    ============================================================ */
 @Composable
 fun THDoor1(onOpen: (String) -> Unit) {
+    val ctx = LocalContext.current
     val car = rememberAsset("www/img/car_h5.png")
-    var locked by remember { mutableStateOf(true) }
-    var trunk by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
+    var trunk by remember { mutableStateOf(HqCar.trunkOpen) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -625,38 +634,54 @@ fun THDoor1(onOpen: (String) -> Unit) {
             RoundIcon(Icons.Default.Palette, Gold) { onOpen("themes") }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(196.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xCCFFFFFF)).border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(28.dp))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(196.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xCCFFFFFF)).border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(28.dp)).thTap { onOpen("archive") }) {
             if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            val doors = listOf("主驾" to HqCar.doorLF, "副驾" to HqCar.doorRF, "左后" to HqCar.doorLR, "右后" to HqCar.doorRR)
+            val anyOpen = doors.any { it.second == true }
+            val anyKnown = doors.any { it.second != null }
             Row(Modifier.align(Alignment.TopStart).padding(12.dp).clip(RoundedCornerShape(50)).background(Color(0xE6FFFFFF)).padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(6.dp).background(Green, CircleShape))
+                Box(Modifier.size(6.dp).background(if (anyOpen) Color(0xFFE5484D) else Green, CircleShape))
                 Spacer(Modifier.width(5.dp))
-                Text("全部已关", color = Color(0xFF248A3D), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        anyOpen -> "有车门未关"
+                        anyKnown -> "全部已关"
+                        else -> "车门状态未上报"
+                    },
+                    color = if (anyOpen) Color(0xFFE5484D) else Color(0xFF248A3D), fontSize = 11.sp, fontWeight = FontWeight.Bold
+                )
             }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("主驾", "副驾", "左后", "右后").forEach { n ->
-                THGlass(Modifier.weight(1f), 18.dp, 0.8f) {
+            listOf("主驾" to HqCar.doorLF, "副驾" to HqCar.doorRF, "左后" to HqCar.doorLR, "右后" to HqCar.doorRR).forEach { (n, open) ->
+                val isOpen = open == true
+                val known = open != null
+                THGlass(Modifier.weight(1f).thTap { onOpen("allctrl") }, 18.dp, 0.8f) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.CheckCircle, n, tint = Green, modifier = Modifier.size(18.dp))
+                        Icon(if (isOpen) Icons.Default.Warning else Icons.Default.CheckCircle, n, tint = when { isOpen -> Color(0xFFE5484D); known -> Green; else -> Ink3 }, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.height(5.dp))
                         Text(n, color = Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("已关", color = Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        Text(if (!known) "—" else if (isOpen) "未关" else "已关", color = if (isOpen) Color(0xFFE5484D) else Ink3, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 20.dp, 0.8f) {
-            Row(Modifier.fillMaxWidth().thTap { trunk = !trunk }.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().thTap {
+                val next = !(trunk ?: false)
+                trunk = next
+                HqControl.toggle(ctx, "TRUNK", "后备箱", next)
+            }.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.KeyboardArrowUp, null, tint = Gold, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("后备箱", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(if (trunk) "已开启 · 点按关闭" else "已关闭 · 点按开启", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(if (trunk == null) "状态未上报 · 点按尝试" else if (trunk == true) "已开启 · 点按关闭" else "已关闭 · 点按开启", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
-                Box(Modifier.width(44.dp).height(26.dp).clip(RoundedCornerShape(13.dp)).background(if (trunk) Gold else Color(0x33000000)).padding(3.dp)) {
-                    Box(Modifier.size(20.dp).align(if (trunk) Alignment.CenterEnd else Alignment.CenterStart).clip(CircleShape).background(Color.White))
+                Box(Modifier.width(44.dp).height(26.dp).clip(RoundedCornerShape(13.dp)).background(if (trunk == true) Gold else Color(0x33000000)).padding(3.dp)) {
+                    Box(Modifier.size(20.dp).align(if (trunk == true) Alignment.CenterEnd else Alignment.CenterStart).clip(CircleShape).background(Color.White))
                 }
             }
         }
@@ -664,19 +689,28 @@ fun THDoor1(onOpen: (String) -> Unit) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 Modifier.size(104.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFF4F8EF7), Color(0xFF2F6BE0))))
-                    .thTap { locked = !locked },
+                    .thTap {
+                        val next = !(locked ?: false)
+                        locked = next
+                        HqControl.send(ctx, if (next) "LOCK" else "UNLOCK", "LOCK", if (next) "锁车" else "解锁")
+                    },
                 contentAlignment = Alignment.Center
-            ) { Icon(if (locked) Icons.Default.Lock else Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(38.dp)) }
+            ) { Icon(when (locked) { true -> Icons.Default.Lock; false -> Icons.Default.LockOpen; null -> Icons.Default.Lock }, null, tint = Color.White, modifier = Modifier.size(38.dp)) }
             Spacer(Modifier.height(9.dp))
-            Text(if (locked) "全车已闭锁 · 点按解锁" else "全车已解锁 · 点按闭锁", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            val lockLabel = when {
+                locked == null -> "车锁未上报 · 点按尝试"
+                locked == true -> "全车已闭锁 · 点按解锁"
+                else -> "全车已解锁 · 点按闭锁"
+            }
+            Text(lockLabel, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            THCircle("闪灯", Icons.Default.FlashOn) { onOpen("allctrl") }
-            THCircle("鸣笛", Icons.Default.Notifications) { onOpen("allctrl") }
-            THCircle("寻车", Icons.Default.LocationOn) { onOpen("allctrl") }
-            THCircle("空调", Icons.Default.AcUnit) { onOpen("allctrl") }
-            THCircle("车窗", Icons.Default.Star) { onOpen("allctrl") }
+            THCircle("闪灯", Icons.Default.FlashOn) { HqControl.flash() }
+            THCircle("鸣笛", Icons.Default.Notifications) { HqControl.findCar() }
+            THCircle("寻车", Icons.Default.LocationOn) { HqControl.findCar() }
+            THCircle("空调", Icons.Default.AcUnit) { HqControl.toggleAc() }
+            THCircle("车窗", Icons.Default.Star) { HqControl.toggleWindow() }
         }
         Spacer(Modifier.height(14.dp))
         Text("全部控制 ›", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().thTap { onOpen("allctrl") }, textAlign = TextAlign.Center)
@@ -703,19 +737,19 @@ fun THStatus1(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(216.dp).clip(RoundedCornerShape(28.dp))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(216.dp).clip(RoundedCornerShape(28.dp)).thTap { onOpen("archive") }) {
             if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x00FFFFFF), Color(0x557A5A8C)))))
             Row(Modifier.align(Alignment.BottomStart).padding(14.dp).clip(RoundedCornerShape(50)).background(Color(0xE6FFFFFF)).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(6.dp).background(if (HqCar.onlineColorGreen) Green else Color(0xFF9AA1AD), CircleShape))
                 Spacer(Modifier.width(6.dp))
-                Text(if (HqAccount.loggedIn) "${HqCar.onlineText} · ${HqCar.carHealth}" else "车况良好 · 4 项正常", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("${HqCar.onlineText} · ${HqCar.carHealth}", color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             listOf(Triple("胎压", HqCar.tireText, HqCar.tireUnit), Triple("油量", HqCar.oilPctText, HqCar.oilPctUnit), Triple("续航", HqCar.rangeText, HqCar.rangeUnit)).forEach { (k, v, u) ->
-                THGlass(Modifier.weight(1f), 20.dp, 0.8f) {
+                THGlass(Modifier.weight(1f).thTap { onOpen("drive") }, 20.dp, 0.8f) {
                     Column(Modifier.padding(vertical = 13.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(k, color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(3.dp))
@@ -728,31 +762,27 @@ fun THStatus1(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("archive") }, 22.dp, 0.8f) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                val hr: List<Triple<String, String, Color>> = if (!HqAccount.loggedIn) listOf(
-                    Triple("发动机", "正常", Green),
-                    Triple("胎压监测", "正常", Green),
-                    Triple("车窗", "未关", Color(0xFFE5484D))
-                ) else listOf(
-                    Triple("车辆状态", HqCar.carHealth, if (HqCar.carHealth == "正常") Green else Color(0xFFFF9F0A)),
-                    Triple("胎压监测", HqCar.tireBar, if (HqCar.tireUnit.isNotEmpty()) Green else Ink3),
-                    Triple("在线状态", HqCar.onlineShort, if (HqCar.onlineColorGreen) Green else Color(0xFFE5484D))
+                val hr: List<Triple<String, String, Color>> = listOf(
+                    Triple("车辆状态", if (HqAccount.loggedIn) HqCar.carHealth else "—", if (HqAccount.loggedIn && HqCar.carHealth == "正常") Green else Ink3),
+                    Triple("胎压监测", if (HqAccount.loggedIn) HqCar.tireBar else "—", if (HqAccount.loggedIn && HqCar.tireUnit.isNotEmpty()) Green else Ink3),
+                    Triple("在线状态", if (HqAccount.loggedIn) HqCar.onlineShort else "—", if (HqAccount.loggedIn) (if (HqCar.onlineColorGreen) Green else Color(0xFFE5484D)) else Ink3)
                 )
                 hr.forEach { (n, s, c) -> THHealthRow(n, s, c) }
             }
         }
         Spacer(Modifier.height(12.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("archive") }, 22.dp, 0.8f) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                THRing(Modifier, HqCar.batteryFrac, HqCar.batteryText, if (HqAccount.loggedIn) "电量" else "健康度")
+                THRing(Modifier, HqCar.batteryFrac, HqCar.batteryText, "电量")
                 Spacer(Modifier.width(18.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (HqAccount.loggedIn) "车辆电量" else "车辆健康度", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("车辆电量", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(4.dp))
-                    Text(HqCar.healthNote, color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(if (HqAccount.loggedIn) HqCar.healthNote else "—", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(8.dp))
-                    Text("查看完整档案 ›", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.thTap { onOpen("archive") })
+                    Text("查看完整档案 ›", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -775,10 +805,11 @@ internal fun THHealthRow(name: String, status: String, dot: Color) {
    ============================================================ */
 @Composable
 fun THLock1(onOpen: (String) -> Unit) {
+    val ctx = LocalContext.current
     val car = rememberAsset("www/img/car_h5.png")
-    var locked by remember { mutableStateOf(true) }
-    var ac by remember { mutableStateOf(true) }
-    var win by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(HqCar.locked == true) }
+    var ac by remember { mutableStateOf(HqCar.acOn == true) }
+    var win by remember { mutableStateOf(HqCar.windowsOpen == true) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(26.dp))
         Column(Modifier.fillMaxWidth().padding(horizontal = 26.dp)) {
@@ -788,7 +819,7 @@ fun THLock1(onOpen: (String) -> Unit) {
             Text("解锁车辆 · 现在出发", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
         }
         Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(216.dp).clip(RoundedCornerShape(30.dp))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(216.dp).clip(RoundedCornerShape(30.dp)).thTap { onOpen("archive") }) {
             if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x00FFC59B), Color(0x669C4F63)))))
             Row(Modifier.align(Alignment.BottomStart).padding(14.dp), verticalAlignment = Alignment.Bottom) {
@@ -797,23 +828,27 @@ fun THLock1(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(16.dp))
-        LockSlider(locked) { locked = !locked }
+        LockSlider(locked) {
+            val next = !(locked ?: false)
+            locked = next
+            HqControl.send(ctx, if (next) "LOCK" else "UNLOCK", "LOCK", if (next) "锁车" else "解锁")
+        }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            THGlass(Modifier.weight(1f).thTap { ac = !ac }, 20.dp, 0.82f) {
+            THGlass(Modifier.weight(1f).thTap { ac = !ac; HqControl.toggle(ctx, "AC_CONTROL", "空调", !ac) }, 20.dp, 0.82f) {
                 Column(Modifier.padding(15.dp)) {
                     Icon(Icons.Default.AcUnit, null, tint = if (ac) Gold else Ink2, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("空调", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(if (ac) (if (HqAccount.loggedIn) "已开启" else "${HqCar.cabinTempText}°C · 已开启") else "已关闭", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(if (HqAccount.loggedIn) HqCar.acStateText else "未登录", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            THGlass(Modifier.weight(1f).thTap { win = !win }, 20.dp, 0.82f) {
+            THGlass(Modifier.weight(1f).thTap { win = !win; HqControl.toggle(ctx, "WINDOW", "车窗", !win) }, 20.dp, 0.82f) {
                 Column(Modifier.padding(15.dp)) {
                     Icon(Icons.Default.Star, null, tint = if (win) Gold else Ink2, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.height(8.dp))
                     Text("车窗", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Text(if (win) "已开启" else "全部关闭", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(if (HqAccount.loggedIn) HqCar.windowsStateText else "未登录", color = Ink2, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -828,10 +863,10 @@ fun THLock1(onOpen: (String) -> Unit) {
    ============================================================ */
 @Composable
 fun THAllCtrl1(onOpen: (String) -> Unit) {
-    var locked by remember { mutableStateOf(true) }
-    var ac by remember { mutableStateOf(false) }
-    var trunk by remember { mutableStateOf(false) }
-    var win by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
+    var ac by remember { mutableStateOf(HqCar.acOn == true) }
+    var trunk by remember { mutableStateOf(HqCar.trunkOpen == true) }
+    var win by remember { mutableStateOf(HqCar.windowsOpen == true) }
     var flash by remember { mutableStateOf(false) }
     var horn by remember { mutableStateOf(false) }
     var find by remember { mutableStateOf(false) }
@@ -847,17 +882,17 @@ fun THAllCtrl1(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            THCtrlTile(Modifier.weight(1f), "闭锁", Icons.Default.Lock, locked) { locked = !locked }
-            THCtrlTile(Modifier.weight(1f), "空调", Icons.Default.AcUnit, ac) { ac = !ac }
-            THCtrlTile(Modifier.weight(1f), "后备箱", Icons.Default.KeyboardArrowUp, trunk) { trunk = !trunk }
-            THCtrlTile(Modifier.weight(1f), "车窗", Icons.Default.Star, win) { win = !win }
+            THCtrlTile(Modifier.weight(1f), "闭锁", Icons.Default.Lock, locked == true) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
+            THCtrlTile(Modifier.weight(1f), "空调", Icons.Default.AcUnit, ac) { ac = !ac; HqControl.setToggle("AC_CONTROL", "空调", ac) }
+            THCtrlTile(Modifier.weight(1f), "后备箱", Icons.Default.KeyboardArrowUp, trunk) { trunk = !trunk; HqControl.setToggle("TRUNK", "后备箱", trunk) }
+            THCtrlTile(Modifier.weight(1f), "车窗", Icons.Default.Star, win) { win = !win; HqControl.setToggle("WINDOW", "车窗", win) }
         }
         Spacer(Modifier.height(12.dp))
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                THSwitchRow("闪灯", "闪一下提醒周围", flash) { flash = !flash }
-                THSwitchRow("鸣笛", "鸣笛寻找车辆", horn) { horn = !horn }
-                THSwitchRow("寻车", "定位并点亮车灯", find) { find = !find }
+                THSwitchRow("闪灯", "闪一下提醒周围", flash) { flash = !flash; HqControl.flash() }
+                THSwitchRow("鸣笛", "鸣笛寻找车辆", horn) { horn = !horn; HqControl.findCar() }
+                THSwitchRow("寻车", "定位并点亮车灯", find) { find = !find; HqControl.findCar() }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -866,8 +901,8 @@ fun THAllCtrl1(onOpen: (String) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             THCircle("解锁", Icons.Default.LockOpen) { locked = false }
             THCircle("空调", Icons.Default.AcUnit) { ac = true }
-            THCircle("天窗", Icons.Default.KeyboardArrowUp) { onOpen("allctrl") }
-            THCircle("座椅", Icons.Default.Person) { onOpen("allctrl") }
+            THCircle("天窗", Icons.Default.KeyboardArrowUp) { HqControl.toggleSunroof() }
+            THCircle("座椅", Icons.Default.Person) { HqControl.toggleSeatHeat() }
             THCircle("服务", Icons.Default.Build) { onOpen("plan") }
         }
         Spacer(Modifier.height(130.dp))
@@ -884,7 +919,7 @@ private fun THCtrlTile(mod: Modifier, label: String, icon: ImageVector, on: Bool
         Icon(icon, label, tint = if (on) Color.White else Ink, modifier = Modifier.size(24.dp))
         Spacer(Modifier.height(7.dp))
         Text(label, color = if (on) Color.White else Ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(if (on) "已开启" else "已关闭", color = if (on) Color(0xCCFFFFFF) else Ink3, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+        Text(when { !HqAccount.loggedIn -> "未登录"; on -> "已开启"; else -> "已关闭" }, color = if (on) Color(0xCCFFFFFF) else Ink3, fontSize = 9.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -944,7 +979,7 @@ fun THMine1(onOpen: (String) -> Unit) {
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
             Row(Modifier.fillMaxWidth().padding(vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
                 listOf(Triple("陪伴", HqCar.daysText, "天"), Triple("总里程", HqCar.mileageText, "km"), Triple("碳减排", HqCar.carbonText, "kg")).forEach { (k, v, u) ->
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.weight(1f).thTap { onOpen("drive") }, horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(v, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
                             Text(" $u", color = Ink2, fontSize = 10.sp, modifier = Modifier.padding(bottom = 3.dp))
@@ -958,12 +993,13 @@ fun THMine1(onOpen: (String) -> Unit) {
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
             Column(Modifier.padding(vertical = 2.dp)) {
                 DarkRow("个人资料", if (HqAccount.loggedIn) "头像 · 昵称 · 简介" else "未登录") { onOpen(if (HqAccount.loggedIn) "profile" else "login") }
-                DarkRow("多设备同步登录", if (HqAccount.loggedIn) "扫码 / 同步码" else "登录后可用") { onOpen(if (HqAccount.loggedIn) "sync" else "login") }
                 DarkRow("主题商店", "${HqThemeStore.themes.size} 套主题") { onOpen("themes") }
                 DarkRow("车辆档案", HqCar.shortModel) { onOpen("archive") }
                 DarkRow("保养计划", HqCar.maintLine) { onOpen("plan") }
+                DarkRow("隐私安全", "指纹 · 安全码 · 同步登录") { onOpen("privacy") }
                 DarkRow("在线反馈", "反馈广场") { onOpen("feedback") }
-                DarkRow("关于红旗LINK", "v$ver") { onOpen("about") }
+                DarkRow("历史版本", "0.0.0.162 · 可降级安装") { onOpen("history") }
+                DarkRow("红旗LINK", "By_南祁", showArrow = false)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1013,7 +1049,7 @@ fun THDrive1(onOpen: (String) -> Unit) {
             }
         }
         if (summary.guest) {
-            Text("游客演示 · 非实车数据", color = Ink2, fontSize = 12.sp,
+            Text("未登录 · 登录后同步官方行程数据", color = Ink2, fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
@@ -1057,7 +1093,7 @@ fun THDrive1(onOpen: (String) -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.8f) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("drive") }, 22.dp, 0.8f) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 THHealthRow("累计里程", overview.mileageLabel, Gold)
                 THHealthRow("平均电耗", overview.electricLabel, Gold)
@@ -1096,7 +1132,7 @@ fun THArchive1(onOpen: (String) -> Unit) {
             Text("车辆档案", color = Ink, fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.6).sp)
         }
         Spacer(Modifier.height(14.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp, 0.82f) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("archive") }, 26.dp, 0.82f) {
             Column {
                 Box(Modifier.fillMaxWidth().height(150.dp)) {
                     if (car != null) Image(car, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
@@ -1107,8 +1143,8 @@ fun THArchive1(onOpen: (String) -> Unit) {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
                     THDocRow("车牌号码", HqCar.plateRaw)
                     THDocRow("车架号", HqCar.vinText)
-                    THDocRow("发动机号", if (HqAccount.loggedIn) "—" else "CA4GC ••••••")
-                    THDocRow("购车日期", if (HqAccount.loggedIn) "暂无数据" else "2019-06-18")
+                    THDocRow("发动机号", if (HqAccount.loggedIn) "未上报" else "—")
+                    THDocRow("购车日期", if (HqAccount.loggedIn) "未上报" else "—")
                     THDocRow("当前里程", HqCar.mileageKm)
                     THDocRow("绑定车主", HqAccount.nickName.ifEmpty { if (HqAccount.loggedIn) HqAccount.phone else "未绑定" }, last = true)
                 }
@@ -1149,7 +1185,7 @@ fun THPlan1(onOpen: (String) -> Unit) {
             Text(service.planNote, color = Ink2, fontSize = 11.sp)
         }
         Spacer(Modifier.height(14.dp))
-        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 26.dp, 0.82f) {
+        THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp).thTap { onOpen("plan") }, 26.dp, 0.82f) {
             Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("距离下次保养", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -1168,13 +1204,9 @@ fun THPlan1(onOpen: (String) -> Unit) {
         THGlass(Modifier.fillMaxWidth().padding(horizontal = 20.dp), 22.dp, 0.82f) {
             Column(Modifier.padding(vertical = 4.dp)) {
                 if (!service.guest) {
-                    THHealthRow("机油机滤", "—", Ink3)
-                    THHealthRow("空调滤芯", "—", Ink3)
-                    THHealthRow("刹车片", "—", Ink3)
+                    service.planRows.take(3).forEach { (k, v) -> THHealthRow(k, v, Ink3) }
                 } else {
-                    THHealthRow("机油机滤", service.remainingLine, Green)
-                    THHealthRow("空调滤芯", service.cabinFilterLine, Color(0xFFFF9F0A))
-                    THHealthRow("刹车片", "需检查", Color(0xFFE5484D))
+                    THHealthRow("云端保养计划", "登录后同步", Ink3)
                 }
             }
         }
@@ -1206,7 +1238,7 @@ fun THSvc(onOpen: (String) -> Unit) {
         Spacer(Modifier.height(14.dp))
         val tiles: List<Triple<String, ImageVector, String>> = listOf(
             Triple("维保预约", Icons.Default.Build, "plan"),
-            Triple("道路救援", Icons.Default.Warning, "feedback"),
+            Triple("道路救援", Icons.Default.Warning, "aid"),
             Triple("服务权益", Icons.Default.Star, "rights"),
             Triple("附近门店", Icons.Default.LocationOn, "store"),
             Triple("服务记录", Icons.Default.List, "records"),
@@ -1240,7 +1272,7 @@ fun THSvc(onOpen: (String) -> Unit) {
             Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp)) {
                 Text("预约保养 · 上门取送车", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
-                Text(if (HqCar.serviceDisplay().guest) "${HqCar.maintLine} 需保养，查看计划 ›" else "查看保养计划 ›", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text(if (HqCar.serviceDisplay().guest) "登录后同步保养计划 ›" else "查看保养计划 ›", color = Color(0xCCFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
         Spacer(Modifier.height(130.dp))

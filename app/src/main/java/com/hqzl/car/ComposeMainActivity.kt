@@ -90,14 +90,20 @@ internal val Green = Color(0xFF34C759)
 class ComposeMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try { HqThemeState.init(applicationContext) } catch (ignored: Exception) {}
-        setContent { HqApp() }
+        if (!HqIntegrity.isOfficial(applicationContext) || !RustAppCore.verifyOfficialSigner(applicationContext)) {
+            window.statusBarColor = android.graphics.Color.parseColor("#1F1113")
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
+            setContent { HqTamperBlockScreen { finishAndRemoveTask() } }
+            return
+        }
+        setContent { HqRootGate() }
     }
 
     override fun onResume() {
         super.onResume()
         try {
             HqUpdate.onResume(applicationContext)
+            HqHistoryUpdate.onResume(applicationContext)
         } catch (ignored: Exception) {
         }
     }
@@ -124,10 +130,9 @@ fun rememberAsset(path: String): ImageBitmap? {
 }
 
 @Composable
-fun ObsidianBg() {
-    val th = HqThemeState.current
-    val palette = th.palette
-    val wall = rememberThemeImage("bg", th.id)
+fun ObsidianBg(theme: HqTheme = HqThemeState.current) {
+    val palette = theme.palette
+    val wall = rememberThemeImage("bg", theme.id)
     Box(Modifier.fillMaxSize()) {
         if (wall != null) {
             Image(wall, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
@@ -214,7 +219,7 @@ private fun buildMetrics(): List<Metric> = listOf(
     Metric("总里程", HqCar.mileageText, "km", if (HqAccount.loggedIn) "实时车况数据" else "上次保养 2026-06-12"),
     Metric("剩余油量", HqCar.oilDisplayValue, HqCar.oilComboUnit, "续航约 ${HqCar.rangeKm}"),
     Metric("胎压", HqCar.tireText, HqCar.tireUnit, if (HqAccount.loggedIn) "四轮平均胎压" else "四轮正常"),
-    Metric("车外温度", HqCar.tempText, "℃", if (HqAccount.loggedIn) "暂未获取车外温度" else "路面有薄霜")
+    Metric("车外温度", HqCar.tempText, "℃", if (HqCar.tempText == "—") "官方未上报" else "实时车外温度")
 )
 
 @Composable
@@ -228,11 +233,7 @@ fun MetricCarousel(onThemes: () -> Unit = {}) {
             Spacer(Modifier.width(10.dp))
             GoldRule()
             Spacer(Modifier.weight(1f))
-            RoundIcon(Icons.Default.Phone, Red)
-            Spacer(Modifier.width(10.dp))
             RoundIcon(Icons.Default.Palette, Gold, onThemes)
-            Spacer(Modifier.width(10.dp))
-            RoundIcon(Icons.Default.PhotoCamera, Ink)
         }
         Spacer(Modifier.height(16.dp))
         Crossfade(targetState = safeIdx, label = "metric") { i ->
@@ -503,11 +504,12 @@ fun StageC() {
 
 /* ================= ③ 真拖拽锁滑块 ================= */
 @Composable
-fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
+fun LockSlider(locked: Boolean?, onToggle: () -> Unit) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val x = remember { Animatable(0f) }
-    val knobBrush = Brush.linearGradient(listOf(Color(0xFFE02844), Red))
+    val known = locked != null
+    val knobBrush = if (known) Brush.linearGradient(listOf(Color(0xFFE02844), Red)) else Brush.linearGradient(listOf(Color(0xFF9AA1AD), Color(0xFF7C8492)))
     val arrowColor = Gold
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         val knob = 46.dp
@@ -525,10 +527,10 @@ fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
                     .background(Brush.horizontalGradient(listOf(Color(0x00C8102E), Color(0x33C8102E))))
             )
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (locked) "车辆已闭锁" else "车辆已解锁", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
-                Text(if (locked) "向右拖动解锁" else "向右拖动闭锁", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text(when (locked) { true -> "车辆已闭锁"; false -> "车辆已解锁"; null -> "车锁状态未上报" }, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                Text(when (locked) { true -> "向右拖动解锁"; false -> "向右拖动闭锁"; null -> "登录后同步车况" }, color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
-            Text("›››", color = arrowColor, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp))
+            if (known) Text("›››", color = arrowColor, fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp))
             Box(
                 Modifier
                     .offset { IntOffset(x.value.roundToInt(), 0) }
@@ -537,6 +539,7 @@ fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
                     .clip(CircleShape)
                     .background(knobBrush)
                     .pointerInput(locked) {
+                        if (locked == null) return@pointerInput
                         detectHorizontalDragGestures(
                             onDragEnd = {
                                 scope.launch {
@@ -553,7 +556,7 @@ fun LockSlider(locked: Boolean, onToggle: () -> Unit) {
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(if (locked) Icons.Default.Lock else Icons.Default.LockOpen, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(when (locked) { true -> Icons.Default.Lock; false -> Icons.Default.LockOpen; null -> Icons.Default.Lock }, null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
         }
     }
@@ -708,14 +711,14 @@ fun SectionHead(title: String, action: String = "", onAction: () -> Unit = {}) {
 
 @Composable
 fun HomeObsidian(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(14.dp))
-        MetricCarousel { onOpen("themes") }
+        MetricCarousel(onThemes = { onOpen("themes") })
         Spacer(Modifier.height(18.dp))
         DialStage(onOpen)
         Spacer(Modifier.height(12.dp))
-        LockSlider(locked) { locked = !locked }
+        LockSlider(locked) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
         Spacer(Modifier.height(20.dp))
         QuickRow(onRadial) { onOpen("allctrl") }
         Spacer(Modifier.height(8.dp))
@@ -746,20 +749,11 @@ fun HomeObsidian(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
    hall     黑金展厅 · 双线金框展柜
    ============================================================ */
 @Composable
-fun ThemeDock(sel: Int, onSel: (Int) -> Unit) {
-    val current = HqThemeState.current
-    when (current.profile?.dock) {
-        ThemeDockKind.ROUND -> { THDockRound(sel, onSel); return }
-        ThemeDockKind.TEXT -> { THDockText(sel, onSel); return }
-        ThemeDockKind.FAMILY, null -> Unit
-    }
-    when (themeStyleOf(current)) {
-        "magazine" -> MagazineDock(sel, onSel)
-        "swiss" -> SwissDock(sel, onSel)
-        "neon" -> NeonDock(sel, onSel)
-        "hall" -> HallDock(sel, onSel)
-        else -> ObsidianDock(sel, onSel)
-    }
+fun ThemeDock(
+    sel: Int,
+    onSel: (Int) -> Unit,
+) {
+    ThemeDockDeck(sel = sel, onSel = onSel)
 }
 
 @Composable
@@ -856,7 +850,7 @@ private fun SkyTile(mod: Modifier, label: String, value: String, unit: String) {
 fun HomeSky(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
     val car = rememberAsset("www/img/car_h5.png")
     val now = rememberNow()
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -904,7 +898,7 @@ fun HomeSky(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
             SkyTile(Modifier.weight(1f), "车况", HqCar.carHealth, "")
         }
         Spacer(Modifier.height(14.dp))
-        LockSlider(locked) { locked = !locked }
+        LockSlider(locked) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
         Spacer(Modifier.height(14.dp))
         QuickRow(onRadial) { onOpen("allctrl") }
         Spacer(Modifier.height(8.dp))
@@ -930,7 +924,7 @@ private fun MagRow(no: String, k: String, v: String) {
 @Composable
 fun HomeMagazine(onOpen: (String) -> Unit) {
     val photo = rememberAsset("native/door.jpg")
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -949,7 +943,7 @@ fun HomeMagazine(onOpen: (String) -> Unit) {
             Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
                 Text("封面故事 · ${HqCar.carName}", color = Color(0xFFF4EFE6), fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.5.sp)
                 Spacer(Modifier.height(3.dp))
-                Text(if (locked) "车门轻合，远行未止" else "已解锁 · 随时启程", color = Color.White, fontSize = 19.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
+                Text(if (locked == null) "车锁状态未上报" else if (locked == true) "车门轻合，远行未止" else "已解锁 · 随时启程", color = Color.White, fontSize = 19.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(18.dp))
@@ -961,8 +955,8 @@ fun HomeMagazine(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(18.dp))
         Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.clip(RoundedCornerShape(2.dp)).border(1.dp, Ink, RoundedCornerShape(2.dp)).thTap { locked = !locked }.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                Text(if (locked) "解锁车辆" else "闭锁车辆", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+            Box(Modifier.clip(RoundedCornerShape(2.dp)).border(1.dp, Ink, RoundedCornerShape(2.dp)).thTap { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                Text(if (locked == null) "登录后控制" else if (locked == true) "解锁车辆" else "闭锁车辆", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
             }
             Spacer(Modifier.width(12.dp))
             Box(Modifier.clip(RoundedCornerShape(2.dp)).thTap { onOpen("drive") }.padding(horizontal = 8.dp, vertical = 10.dp)) {
@@ -1000,7 +994,7 @@ private fun SwissRow(label: String, value: String, onClick: () -> Unit) {
 @Composable
 fun HomeSwiss(onOpen: (String) -> Unit) {
     val car = rememberAsset("www/img/car_h5.png")
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.Bottom) {
@@ -1026,7 +1020,10 @@ fun HomeSwiss(onOpen: (String) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         Column(Modifier.padding(horizontal = 20.dp)) {
-            SwissRow(if (locked) "解锁车辆" else "闭锁车辆", if (locked) "已锁定 →" else "已解锁 →") { locked = !locked }
+            SwissRow(
+                when (locked) { null -> "登录后控制车辆"; true -> "解锁车辆"; false -> "闭锁车辆" },
+                when (locked) { null -> "车锁未上报"; true -> "已锁定 →"; false -> "已解锁 →" }
+            ) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
             SwissRow("全部控制", "→") { onOpen("allctrl") }
             SwissRow("驾驶数据", "→") { onOpen("drive") }
             SwissRow("主题商店", "→") { onOpen("themes") }
@@ -1049,7 +1046,7 @@ private fun NeonStat(mod: Modifier, k: String, v: String, glow: Color) {
 fun HomeNeon(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
     val glow = Color(0xFF4DD8FF)
     val mono = FontFamily.Monospace
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1057,7 +1054,7 @@ fun HomeNeon(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
             Icon(Icons.Default.Palette, "主题", tint = glow, modifier = Modifier.size(20.dp).thTap { onOpen("themes") })
         }
         Spacer(Modifier.height(8.dp))
-        Text("SYSTEM READY", color = Color.White, fontSize = 30.sp, fontFamily = mono, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp, modifier = Modifier.padding(horizontal = 20.dp))
+        Text(if (HqAccount.loggedIn) "SYSTEM READY" else "LOGIN REQUIRED", color = Color.White, fontSize = 30.sp, fontFamily = mono, fontWeight = FontWeight.Black, letterSpacing = (-0.5).sp, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(3.dp))
         Text("VIN ${HqCar.vinText} · 2.5D", color = Color(0xFF7D8798), fontSize = 10.sp, fontFamily = mono, letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(16.dp))
@@ -1067,7 +1064,7 @@ fun HomeNeon(onOpen: (String) -> Unit, onRadial: (Int, Offset) -> Unit) {
             NeonStat(Modifier.weight(1f), "TIRE", HqCar.tireText, glow)
         }
         Spacer(Modifier.height(16.dp))
-        LockSlider(locked) { locked = !locked }
+        LockSlider(locked) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
         Spacer(Modifier.height(16.dp))
         QuickRow(onRadial) { onOpen("allctrl") }
         Spacer(Modifier.height(10.dp))
@@ -1098,7 +1095,7 @@ fun HomeHall(onOpen: (String) -> Unit) {
     val car = rememberAsset("www/img/car_h5.png")
     val hInk = Color(0xFFF3EFE6)
     val hInk2 = Color(0xFFB9B4A6)
-    var locked by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(HqCar.locked) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1118,15 +1115,15 @@ fun HomeHall(onOpen: (String) -> Unit) {
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).background(if (locked) Gold else Color(0xFF34C759), CircleShape))
+                    Box(Modifier.size(6.dp).background(if (locked == true) Gold else Color(0xFF34C759), CircleShape))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (locked) "展厅模式 · 车辆已闭锁" else "展厅模式 · 车辆已解锁", color = hInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+                    Text(when (locked) { true -> "展厅模式 · 车辆已闭锁"; false -> "展厅模式 · 车辆已解锁"; null -> "展厅模式 · 车锁未上报" }, color = hInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            HallBtn(Modifier.weight(1f), if (locked) "解 锁 车 辆" else "闭 锁 车 辆") { locked = !locked }
+            HallBtn(Modifier.weight(1f), when (locked) { null -> "登 录 后 控 制"; true -> "解 锁 车 辆"; false -> "闭 锁 车 辆" }) { val next = !(locked ?: false); locked = next; HqControl.setLock(next) }
             HallBtn(Modifier.weight(1f), "全 部 控 制") { onOpen("allctrl") }
         }
         Spacer(Modifier.height(14.dp))

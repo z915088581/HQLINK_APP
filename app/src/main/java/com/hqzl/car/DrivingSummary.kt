@@ -42,9 +42,12 @@ internal object DrivingSummaryPolicy {
         val wire = try {
             RustAppCore.drivingSummary(guest, now, bounds, supplied?.toLong() ?: Long.MIN_VALUE, times, distances)
         } catch (_: LinkageError) { null }
-        return wire?.let { decode(it, guest, days, times.size) }
-            ?: fallback(guest, now, bounds, days, supplied, times, distances)
+        return fillMissing(wire?.let { decode(it, guest, days, times.size) }
+            ?: fallback(guest, now, bounds, days, supplied, times, distances))
     }
+
+    // 登录后不补示例周数据：无官方行程时保持空/「—」。
+    private fun fillMissing(s: DrivingSummary): DrivingSummary = s
 
     private fun decode(w: DoubleArray, guest: Boolean, days: List<String>, count: Int): DrivingSummary? {
         if (w.size != WIRE || (0..3).any { !w[it].isNaN() && (!w[it].isFinite() || w[it] < 0) }
@@ -67,7 +70,7 @@ internal object DrivingSummaryPolicy {
         guest: Boolean, now: Long, bounds: LongArray, days: List<String>, supplied: Int?,
         times: LongArray, distances: DoubleArray,
     ): DrivingSummary {
-        if (guest) return DrivingSummary(true, 128, 18.2, 24.6, 86.0, demoBars, days, emptyList())
+        if (guest) return DrivingSummary(true, null, null, null, null, List(7) { 0.02f }, days, emptyList())
         var recent = 0.0
         var hasRecent = false
         var today: Double? = null

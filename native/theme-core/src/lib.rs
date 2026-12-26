@@ -1,10 +1,12 @@
 //! Portable HQLINK core. No Android state, networking or file access.
+mod attest;
 mod carousel;
 mod catalog_load;
 mod clock_display;
 mod driving;
 mod driving_overview;
 mod image_cache;
+mod integrity;
 mod navigation;
 mod presentation;
 mod service_display;
@@ -36,6 +38,74 @@ struct Theme {
     accent_argb: i32,
     asset_version: Option<String>,
     style: i32,
+    // 1-based index into the theme store's major categories (1 sky .. 6 hall).
+    cat: i32,
+    sub: String,
+    layout: Option<String>,
+    dock: Option<String>,
+}
+
+/// Catalog-owned taxonomy. Unknown keys fall back to the legacy family table so
+/// older cached manifests keep working, while new themes are fully data-driven.
+fn category(key: &str) -> Option<i32> {
+    match key {
+        "sky" => Some(1),
+        "obsidian" => Some(2),
+        "magazine" => Some(3),
+        "swiss" => Some(4),
+        "neon" => Some(5),
+        "hall" => Some(6),
+        _ => None,
+    }
+}
+
+fn style_of_cat(cat: i32) -> i32 {
+    cat - 1
+}
+
+/// Render family declared by manifest v3 (`family`); unknown values fall back to the category.
+fn family_style(key: &str) -> Option<i32> {
+    match key {
+        "sky" => Some(0),
+        "obsidian" => Some(1),
+        "magazine" => Some(2),
+        "swiss" => Some(3),
+        "neon" => Some(4),
+        "hall" => Some(5),
+        _ => None,
+    }
+}
+
+fn manifest_category_keys(tree: &Value) -> Vec<String> {
+    tree.get("categories")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items.iter()
+                .filter_map(|item| item.get("key")?.as_str())
+                .filter(|key| valid_layout(key))
+                .take(16)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn fallback_category(id: &str, dark: bool) -> i32 {
+    presentation::theme_style(id, dark) + 1
+}
+
+fn valid_sub(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=12).contains(&n) && s.chars().all(|c| !c.is_control())
+}
+
+fn valid_layout(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn valid_dock(s: &str) -> bool {
+    matches!(s, "family" | "round" | "text")
 }
 
 // Match Android optString's conversion of scalar JSON values, including null.
@@ -82,6 +152,9 @@ fn parse(input: &[u8]) -> Option<Vec<Theme>> {
     let input = input.strip_prefix(b"\xef\xbb\xbf").unwrap_or(input);
     let tree: Value = serde_json::from_slice(input).ok()?;
     let array = tree.get("themes")?.as_array()?;
+    // Manifest v3 owns the taxonomy order: `cat` is a key into `categories`.
+    // Older manifests without that array keep the legacy key table below.
+    let keys = manifest_category_keys(&tree);
     let mut seen = HashSet::new();
     let mut themes = Vec::new();
     for obj in array.iter().filter_map(Value::as_object) {
@@ -95,11 +168,30 @@ fn parse(input: &[u8]) -> Option<Vec<Theme>> {
             Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
             _ => false,
         };
+        let cat = match obj.get("cat").and_then(Value::as_str) {
+            Some(key) if !keys.is_empty() => keys.iter().position(|k| k == key)
+                .map(|index| index as i32 + 1)
+                .unwrap_or_else(|| fallback_category(&id, dark)),
+            Some(key) => category(key).unwrap_or_else(|| fallback_category(&id, dark)),
+            None => fallback_category(&id, dark),
+        };
+        let style = obj.get("family").and_then(Value::as_str).and_then(family_style)
+            .unwrap_or_else(|| style_of_cat(cat));
+        let sub = obj.get("sub").and_then(Value::as_str)
+            .map(str::trim).filter(|s| valid_sub(s)).unwrap_or("").to_owned();
+        let layout = obj.get("layout").and_then(Value::as_str)
+            .filter(|s| valid_layout(s)).map(str::to_owned);
+        let dock = obj.get("dock").and_then(Value::as_str)
+            .filter(|s| valid_dock(s)).map(str::to_owned);
         themes.push(Theme {
             name: text(obj.get("name"), &id).into_owned(),
             id: id.as_ref().to_owned(),
             dark,
-            style: presentation::theme_style(&id, dark),
+            style,
+            cat,
+            sub,
+            layout,
+            dock,
             accent_argb: accent(&text(obj.get("accent"), "888888")),
             asset_version: valid_version(&version).then(|| version.into_owned()),
         });
@@ -107,7 +199,6 @@ fn parse(input: &[u8]) -> Option<Vec<Theme>> {
     (!themes.is_empty()).then_some(themes)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustThemeManifest_normalize(
     env: JNIEnv,
     _class: JClass,
@@ -126,14 +217,12 @@ pub extern "system" fn Java_com_hqzl_car_RustThemeManifest_normalize(
     .unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_updateNext(
     _env: JNIEnv, _class: JClass, stage: jint, event: jint,
 ) -> jint {
     update::next(stage, event)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_style(
     mut env: JNIEnv, _class: JClass, id: JString, dark: jboolean,
 ) -> jint {
@@ -143,28 +232,24 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_style(
     })).ok().flatten().unwrap_or(i32::from(dark != 0))
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_imageSample(
     _env: JNIEnv, _class: JClass, width: jint, height: jint, target: jint,
 ) -> jint {
     presentation::image_sample(width, height, target)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_sizeUnit(
     _env: JNIEnv, _class: JClass, bytes: jlong,
 ) -> jint {
     presentation::size_unit(bytes)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_backTarget(
     _env: JNIEnv, _class: JClass, subpage: jboolean, radial: jboolean,
 ) -> jint {
     navigation::back_target(subpage != 0, radial != 0)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_navigationNext(
     _env: JNIEnv, _class: JClass, state: jint, event: jint, tab: jint,
 ) -> jint {
@@ -172,7 +257,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_navigationNext(
 }
 
 /// -1 means the input could not be read; the caller must not discard saved settings.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeRestore(
     mut env: JNIEnv, _class: JClass, id: JString,
 ) -> jint {
@@ -182,7 +266,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeRestore(
     })).ok().flatten().unwrap_or(-1)
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_carouselSettle(
     _env: JNIEnv, _class: JClass, page: jint, count: jint, width: jfloat,
     distance: jfloat, visible: jfloat,
@@ -191,7 +274,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_carouselSettle(
 }
 
 /// Normalized numeric display fields only; no identifiers or control state.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_vehicleDisplay(
     env: JNIEnv, _class: JClass, guest: jboolean, online: jboolean, bat: jdouble,
     oil: jdouble, liters: jdouble, tire: jdouble, consumption: jdouble,
@@ -205,7 +287,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_vehicleDisplay(
 }
 
 /// No personal data is passed; one bit selects demo or unavailable.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_serviceDisplay(
     env: JNIEnv, _class: JClass, guest: jboolean,
 ) -> jintArray {
@@ -218,7 +299,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_serviceDisplay(
 }
 
 /// Existing non-identifying statistics, normalized for presentation.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_drivingOverview(
     env: JNIEnv, _class: JClass, guest: jboolean, mileage: jdouble, days: jdouble,
     trips: jdouble, score: jdouble, fuel: jdouble, speed: jdouble,
@@ -232,7 +312,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_drivingOverview(
 }
 
 /// Read-only driving math; no account fields, addresses or vehicle identifiers cross JNI.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_drivingSummary(
     env: JNIEnv, _class: JClass, guest: jboolean, now: jlong, bounds: JLongArray,
     supplied: jlong, times: JLongArray, distances: JDoubleArray,
@@ -258,20 +337,21 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_drivingSummary(
 }
 
 /// Fixed palette colors, in platform slot order and with their Java bit patterns intact.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_themePalette(
-    env: JNIEnv, _class: JClass, style: jint, dark: jboolean,
+    env: JNIEnv, _class: JClass, session: jlong, style: jint, dark: jboolean,
 ) -> jintArray {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let colors = theme_palette::argb(style, dark != 0);
+        // Capability handle: without a live native session only a zeroed palette is returned.
+        let colors: [i32; 14] = if attest::session_valid(session) {
+            theme_palette::argb(style, dark != 0)
+        } else {
+            [0; 14]
+        };
         let result = env.new_int_array(colors.len() as jint).ok()?;
         env.set_int_array_region(&result, 0, &colors).ok()?;
         Some(result.into_raw())
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
-
-/// Empty means no custom profile; null means the JNI operation failed.
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeProfile(
     mut env: JNIEnv, _class: JClass, id: JString,
 ) -> jstring {
@@ -282,7 +362,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeProfile(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeProjection(
     env: JNIEnv, _class: JClass, input: JIntArray, category: jint,
 ) -> jintArray {
@@ -300,7 +379,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_themeProjection(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_imagePlan(
     mut env: JNIEnv, _class: JClass, kind: JString, id: JString, version: JString,
 ) -> jobjectArray {
@@ -324,7 +402,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_imagePlan(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_imageCandidates(
     mut env: JNIEnv, _class: JClass, stem: JString, current: JString,
     names: JObjectArray, modified: JLongArray, cleanup: jboolean,
@@ -353,7 +430,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_imageCandidates(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_catalogLoadNext(
     env: JNIEnv, _class: JClass, input: JLongArray, event: jint, now: jlong, token: jlong,
 ) -> jlongArray {
@@ -380,7 +456,6 @@ fn display_strings<const N: usize>(env: &mut JNIEnv, values: [String; N]) -> Opt
     Some(array.into_raw())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_clockDisplay(
     mut env: JNIEnv, _class: JClass, month: jint, day: jint, weekday: jint, hour: jint, minute: jint,
 ) -> jobjectArray {
@@ -390,7 +465,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_clockDisplay(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_telemetryTimeDisplay(
     mut env: JNIEnv, _class: JClass, state: jint, year: jint, month: jint, day: jint, hour: jint, minute: jint,
 ) -> jobjectArray {
@@ -400,7 +474,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_telemetryTimeDisplay(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_telemetryTripDate(
     env: JNIEnv, _class: JClass, year: jint, month: jint, day: jint,
 ) -> jstring {
@@ -409,7 +482,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_telemetryTripDate(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_updateVersionTag(
     mut env: JNIEnv, _class: JClass, raw: JString,
 ) -> jstring {
@@ -419,7 +491,6 @@ pub extern "system" fn Java_com_hqzl_car_RustAppCore_updateVersionTag(
     })).ok().flatten().unwrap_or(ptr::null_mut())
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_hqzl_car_RustAppCore_updateProgress(
     env: JNIEnv, _class: JClass, got: jlong, latest_total: jlong, known_total: jlong,
 ) -> jlongArray {
@@ -451,6 +522,48 @@ mod tests {
     }
 
     #[test]
+    fn catalog_taxonomy_is_data_driven_with_legacy_fallback() {
+        let data = r##"{"themes":[
+            {"id":"sky2","name":"天空·海岸","dark":false,"accent":"88B3E0","cat":"sky","sub":" 海岸 ","layout":"sky2","dock":"round"},
+            {"id":"h","name":"概念 H","dark":true,"accent":"C29C48","cat":"hall","sub":"概念","layout":"h","dock":"family"},
+            {"id":"old","name":"旧清单","dark":false,"accent":"112233"},
+            {"id":"bad","name":"坏数据","dark":false,"cat":"nope","sub":"   ","layout":"../x","dock":"wheel"}
+        ]}"##;
+        let themes = parse(data.as_bytes()).unwrap();
+        assert_eq!(themes.len(), 4);
+        assert_eq!((themes[0].cat, themes[0].style), (1, 0));
+        assert_eq!(themes[0].sub, "海岸");
+        assert_eq!(themes[0].layout.as_deref(), Some("sky2"));
+        assert_eq!(themes[0].dock.as_deref(), Some("round"));
+        assert_eq!((themes[1].cat, themes[1].style), (6, 5));
+        // Legacy manifests without taxonomy fields derive the family from the old table.
+        assert_eq!((themes[2].cat, themes[2].style), (1, 0));
+        assert_eq!(themes[2].sub, "");
+        assert_eq!((themes[2].layout.as_deref(), themes[2].dock.as_deref()), (None, None));
+        // Invalid taxonomy values are dropped instead of leaking into the store.
+        assert_eq!((themes[3].cat, themes[3].style), (1, 0));
+        assert_eq!(themes[3].sub, "");
+        assert_eq!((themes[3].layout.as_deref(), themes[3].dock.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn catalog_v3_reads_category_order_and_render_family() {
+        let data = r##"{"categories":[{"key":"sky","name":"天空"},{"key":"obsidian","name":"曜石"},{"key":"concept","name":"概念"}],"themes":[
+            {"id":"sky3","name":"天空·晴空","dark":false,"accent":"5491D5","cat":"sky","sub":"晴空","family":"sky","layout":"sky3","dock":"text"},
+            {"id":"h","name":"概念 H","dark":true,"accent":"C29C48","cat":"concept","sub":"墨绿","family":"hall","layout":"h","dock":"family"},
+            {"id":"ghost","name":"未知分类","dark":false,"accent":"888888","cat":"missing"},
+            {"id":"plain","name":"无分类","dark":true,"accent":"888888","family":"magazine"}
+        ]}"##;
+        let themes = parse(data.as_bytes()).unwrap();
+        assert_eq!((themes[0].cat, themes[0].style), (1, 0));
+        // `cat` follows the manifest's category order (concept is the third bucket here)
+        // while `family` keeps the render family used by docks, palettes and fallback homes.
+        assert_eq!((themes[1].cat, themes[1].style), (3, 5));
+        assert_eq!((themes[2].cat, themes[2].style), (1, 0));
+        assert_eq!((themes[3].cat, themes[3].style), (2, 2));
+    }
+
+    #[test]
     fn rejects_empty_bad_and_oversized() {
         for data in [r#"{}"#, r#"{"themes":[{"id":"m2"},{"id":"v162"}]}"#, r#"{"themes":["#, r#"{"themes":[]}"#, r#"{"themes":{}}"#, r#"{"themes":[{"id":"ok"}]} trailing"#] {
             assert!(parse(data.as_bytes()).is_none(), "{data}");
@@ -478,5 +591,98 @@ mod tests {
         assert!(!parsed[0].dark);
         // Android JSONObject optString on explicit JSON null is the literal "null".
         assert_eq!(parsed[0].asset_version.as_deref(), Some("null"));
+    }
+}
+
+
+/// Single exported JNI entry point. Every native method is registered by
+/// RegisterNatives and the 36 Java_* wrapper symbols are no longer exported.
+#[no_mangle]
+pub extern "system" fn JNI_OnLoad(vm: *mut jni::sys::JavaVM, _reserved: *mut std::ffi::c_void) -> jint {
+    use jni::sys::{JNINativeInterface_, JNINativeMethod, JNI_VERSION_1_6};
+    use std::ffi::CString;
+
+    unsafe fn register_table(
+        env: &mut JNIEnv<'_>,
+        table: &JNINativeInterface_,
+        class_name: &str,
+        entries: &[(&str, &str, *const ())],
+    ) -> bool {
+        let Ok(class) = env.find_class(class_name) else { return false; };
+        let Some(register) = table.RegisterNatives else { return false; };
+        let mut names = Vec::with_capacity(entries.len());
+        let mut sigs = Vec::with_capacity(entries.len());
+        for (name, sig, _) in entries {
+            let Ok(n) = CString::new(*name) else { return false; };
+            let Ok(s) = CString::new(*sig) else { return false; };
+            names.push(n);
+            sigs.push(s);
+        }
+        let methods: Vec<JNINativeMethod> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, f))| JNINativeMethod {
+                name: names[i].as_ptr() as *mut _,
+                signature: sigs[i].as_ptr() as *mut _,
+                fnPtr: *f as *mut std::ffi::c_void,
+            })
+            .collect();
+        register(
+            env.get_raw(),
+            class.as_raw(),
+            methods.as_ptr(),
+            methods.len() as jint,
+        ) == 0
+    }
+
+    unsafe {
+        if vm.is_null() { return -1; }
+        let Ok(java_vm) = jni::JavaVM::from_raw(vm) else { return -1; };
+        let Ok(mut env) = java_vm.get_env() else { return -1; };
+        let raw_env = env.get_raw();
+        let Some(table) = (*raw_env).as_ref() else { return -1; };
+        let core: &[(&str, &str, *const ())] = &[
+            ("updateNext", "(II)I", Java_com_hqzl_car_RustAppCore_updateNext as *const ()),
+            ("style", "(Ljava/lang/String;Z)I", Java_com_hqzl_car_RustAppCore_style as *const ()),
+            ("imageSample", "(III)I", Java_com_hqzl_car_RustAppCore_imageSample as *const ()),
+            ("sizeUnit", "(J)I", Java_com_hqzl_car_RustAppCore_sizeUnit as *const ()),
+            ("backTarget", "(ZZ)I", Java_com_hqzl_car_RustAppCore_backTarget as *const ()),
+            ("navigationNext", "(III)I", Java_com_hqzl_car_RustAppCore_navigationNext as *const ()),
+            ("themeRestore", "(Ljava/lang/String;)I", Java_com_hqzl_car_RustAppCore_themeRestore as *const ()),
+            ("carouselSettle", "(IIFFF)J", Java_com_hqzl_car_RustAppCore_carouselSettle as *const ()),
+            ("themeProfile", "(Ljava/lang/String;)Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_themeProfile as *const ()),
+            ("vehicleDisplay", "(ZZDDDDD)[D", Java_com_hqzl_car_RustAppCore_vehicleDisplay as *const ()),
+            ("serviceDisplay", "(Z)[I", Java_com_hqzl_car_RustAppCore_serviceDisplay as *const ()),
+            ("drivingOverview", "(ZDDDDDD)[D", Java_com_hqzl_car_RustAppCore_drivingOverview as *const ()),
+            ("drivingSummary", "(ZJ[JJ[J[D)[D", Java_com_hqzl_car_RustAppCore_drivingSummary as *const ()),
+            ("themePalette", "(JIZ)[I", Java_com_hqzl_car_RustAppCore_themePalette as *const ()),
+            ("themeProjection", "([II)[I", Java_com_hqzl_car_RustAppCore_themeProjection as *const ()),
+            ("clockDisplay", "(IIIII)[Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_clockDisplay as *const ()),
+            ("telemetryTimeDisplay", "(IIIIII)[Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_telemetryTimeDisplay as *const ()),
+            ("telemetryTripDate", "(III)Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_telemetryTripDate as *const ()),
+            ("updateVersionTag", "(Ljava/lang/String;)Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_updateVersionTag as *const ()),
+            ("updateProgress", "(JJJ)[J", Java_com_hqzl_car_RustAppCore_updateProgress as *const ()),
+            ("catalogLoadNext", "([JIJJ)[J", Java_com_hqzl_car_RustAppCore_catalogLoadNext as *const ()),
+            ("imagePlan", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;", Java_com_hqzl_car_RustAppCore_imagePlan as *const ()),
+            ("imageCandidates", "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[JZ)[I", Java_com_hqzl_car_RustAppCore_imageCandidates as *const ()),
+            ("verifyOfficialSigner", "(Landroid/content/Context;)Z", integrity::Java_com_hqzl_car_RustAppCore_verifyOfficialSigner as *const ()),
+            ("attestSignRequest", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", attest::Java_com_hqzl_car_RustAppCore_attestSignRequest as *const ()),
+            ("attestSignRequestV3", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", attest::Java_com_hqzl_car_RustAppCore_attestSignRequestV3 as *const ()),
+            ("verifySignedPayload", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", attest::Java_com_hqzl_car_RustAppCore_verifySignedPayload as *const ()),
+            ("apiAtsCode", "(Landroid/content/Context;JLjava/lang/String;)Ljava/lang/String;", attest::Java_com_hqzl_car_RustAppCore_apiAtsCode as *const ()),
+            ("authorizeControl", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z", attest::Java_com_hqzl_car_RustAppCore_authorizeControl as *const ()),
+            ("attestVerifyToken", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Z", attest::Java_com_hqzl_car_RustAppCore_attestVerifyToken as *const ()),
+            ("attestUnlocked", "()Z", attest::Java_com_hqzl_car_RustAppCore_attestUnlocked as *const ()),
+            ("openSecureSession", "(Landroid/content/Context;)J", attest::Java_com_hqzl_car_RustAppCore_openSecureSession as *const ()),
+            ("secureSessionValid", "(J)Z", attest::Java_com_hqzl_car_RustAppCore_secureSessionValid as *const ()),
+            ("closeSecureSession", "(J)V", attest::Java_com_hqzl_car_RustAppCore_closeSecureSession as *const ()),
+            ("revokeCloudSession", "()V", attest::Java_com_hqzl_car_RustAppCore_revokeCloudSession as *const ()),
+        ];
+        let manifest: &[(&str, &str, *const ())] = &[
+            ("normalize", "([B)[B", Java_com_hqzl_car_RustThemeManifest_normalize as *const ()),
+        ];
+        if !register_table(&mut env, table, "com/hqzl/car/RustAppCore", core) { return -1; }
+        if !register_table(&mut env, table, "com/hqzl/car/RustThemeManifest", manifest) { return -1; }
+        JNI_VERSION_1_6
     }
 }

@@ -3,6 +3,14 @@ package com.hqzl.car
 internal enum class ThemeDockKind { FAMILY, ROUND, TEXT }
 internal data class ThemeProfile(val layoutKey: String, val label: String, val dock: ThemeDockKind)
 
+/** Catalog `dock` strings and the bundled profile table share one decoder. */
+internal fun dockKindOf(value: String?): ThemeDockKind? = when (value) {
+    "family" -> ThemeDockKind.FAMILY
+    "round" -> ThemeDockKind.ROUND
+    "text" -> ThemeDockKind.TEXT
+    else -> null
+}
+
 internal object ThemeProfiles {
     // Normal operation reads one row from Rust. Load the same bundled table only if JNI is unavailable.
     private val fallback by lazy(LazyThreadSafetyMode.PUBLICATION) {
@@ -21,12 +29,7 @@ internal object ThemeProfiles {
     private fun decode(row: String): ThemeProfile? {
         val parts = row.split('\t', limit = 3)
         if (parts.size != 3 || parts[0].isEmpty() || parts[1].isEmpty()) return null
-        val dock = when (parts[2]) {
-            "family" -> ThemeDockKind.FAMILY
-            "round" -> ThemeDockKind.ROUND
-            "text" -> ThemeDockKind.TEXT
-            else -> return null
-        }
+        val dock = dockKindOf(parts[2]) ?: return null
         return ThemeProfile(parts[0], parts[1], dock)
     }
 }

@@ -12,6 +12,8 @@ internal enum class NavigationAction(val code: Int) {
  */
 internal enum class SubpageRoute(val key: String, val title: String, val restorable: Boolean = false) {
     DRIVE("drive", "驾驶数据"),
+    PHOTO("photo", "停车拍照"),
+    AID("aid", "急救呼叫"),
     ALL_CONTROLS("allctrl", "全部控制"),
     ARCHIVE("archive", "车辆档案"),
     PLAN("plan", "保养计划", restorable = true),
@@ -19,8 +21,8 @@ internal enum class SubpageRoute(val key: String, val title: String, val restora
     RIGHTS("rights", "服务权益", restorable = true),
     STORE("store", "附近门店"),
     FEEDBACK("feedback", "在线反馈"),
-    PRIVACY("privacy", "隐私设置"),
-    ABOUT("about", "关于红旗LINK", restorable = true),
+    PRIVACY("privacy", "隐私安全"),
+    HISTORY("history", "历史版本"),
     LOGIN("login", "登录"),
     THEMES("themes", "主题商店", restorable = true),
     PROFILE("profile", "个人资料"),

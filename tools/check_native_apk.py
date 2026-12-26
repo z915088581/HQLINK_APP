@@ -32,12 +32,16 @@ if args.ndk:
     nm = args.ndk / "toolchains/llvm/prebuilt" / host / "bin" / nm_name
     if not nm.is_file():
         parser.error(f"Missing NDK llvm-nm: {nm}")
+    registered = 0
     for bridge in ("RustAppCore", "RustThemeManifest"):
         java = root / "app/src/main/java/com/hqzl/car" / (bridge + ".java")
         methods = re.findall(r"\bstatic\s+native\s+[\w\[\]]+\s+(\w+)\s*\(", java.read_text(encoding="utf-8"))
         if not methods or len(set(methods)) != len(methods):
             parser.error(f"Missing native declarations or unsupported overloaded JNI methods in {bridge}")
-        expected_symbols.update(f"Java_com_hqzl_car_{bridge}_{method.replace('_', '_1')}" for method in methods)
+        registered += len(methods)
+    # All methods are registered by JNI_OnLoad via RegisterNatives; no Java_* wrapper may be exported.
+    expected_symbols.add("JNI_OnLoad")
+    forbidden_jni_prefix = "Java_com_hqzl_car_"
 
 
 required = {
@@ -79,6 +83,9 @@ with ZipFile(args.apk) as apk:
                 absent = expected_symbols - names_exported
                 if absent:
                     raise SystemExit(f"Missing JNI exports in {path}: {sorted(absent)}")
+                leaked = sorted(name for name in names_exported if name.startswith(forbidden_jni_prefix))
+                if leaked:
+                    raise SystemExit(f"Legacy JNI wrapper symbols still exported in {path}: {leaked[:6]}")
     legacy_assets = sorted(
         name for name in names if name.startswith("assets/")
         and (name.startswith("assets/classic/") or PurePosixPath(name).suffix.lower() in {".js", ".html", ".glb"})
@@ -125,7 +132,7 @@ if args.require_rust_theme:
     if seen_bridges != rust_bridges:
         raise SystemExit(f"Rust JNI bridge missing or renamed: {sorted(rust_bridges - seen_bridges)}")
     print(f"Rust theme JNI verified in APK (4 Android ABIs"
-          + (f", {len(expected_symbols)} exports each" if nm else "") + ")")
+          + (f", RegisterNatives for {registered} methods, JNI_OnLoad only" if nm else "") + ")")
 print(f"Native-only APK check passed ({len(dex_names)} DEX files, bundled default theme present)")
 if allowed_debug_references:
     print(f"Debug-only AndroidX findAddress references (no WebView renderer): {allowed_debug_references}")
