@@ -53,11 +53,11 @@ internal object HqStartupNotice {
     private const val KEY_SEEN = "seen_version"
 
     private val releaseNotes = listOf(
-        "新增 hqlink.yokois.top 备用线路：认证、反馈、历史/更新清单与业务代理自动切换",
-        "备用线路采用 Cloudflare 橙云隧道与证书固定，主线路故障时仍可完成安全校验",
-        "历史版本云端签名清单首次打开即刷新，安装包地址与 SHA-256 动态校验",
-        "全部官方网关与云端资料请求继续走受认证代理，每个业务请求校验短时令牌",
-        "客户端不持有 P12 证书；反馈广场 IP 仅脱敏展示",
+        "旧版共享会话与远程停车照等遗留接口已全部下线，仅保留受认证的新接口",
+        "反馈发帖与回复强制校验设备短时令牌，并加入持久化频率限制",
+        "强化 Root、Magisk、Frida、LSPosed 等注入与模拟器环境风险识别",
+        "服务端启用持久化限流、异常告警推送、管理删除与主备密钥轮换",
+        "保留 hqlink.yokois.top 橙云备用线路与证书固定，支持自动切换",
     )
 
     private data class VersionInfo(val code: Long, val name: String) {

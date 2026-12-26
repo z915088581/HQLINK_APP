@@ -6,7 +6,8 @@ param(
     [string]$LocalUpdateFile = "",
     [string]$RemoteUser = "admin",
     [Parameter(Mandatory = $true)][string]$RemoteHost,
-    [Parameter(Mandatory = $true)][string]$RemotePass,
+    [string]$RemotePass = "",
+    [string]$SshKeyFile = "",
     [string]$RemoteDir = "/opt/hongqilink",
     [string]$ApiBase = "https://moibox.fnos.net/hqapi"
 )
@@ -65,17 +66,25 @@ try {
     }
     $upd = Join-Path $tmp "update.json"
     [IO.File]::WriteAllText($upd, $json, (New-Object Text.UTF8Encoding($false)))
-
-    $pscp = "C:\Program Files\PuTTY\pscp.exe"
-    $plink = "C:\Program Files\PuTTY\plink.exe"
-    if (-not (Test-Path $pscp) -or -not (Test-Path $plink)) { throw "未找到 pscp/plink" }
     Write-Host "[3/4] 上传更新清单到 $RemoteDir ..."
-    & $pscp -batch -pw $RemotePass $upd "${RemoteUser}@${RemoteHost}:/tmp/hq-update.json" 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "上传 update.json 失败" }
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-    $cmd = "echo $RemotePass | sudo -S -p '' sh -c 'cp $RemoteDir/update.json $RemoteDir/update.json.bak-$stamp 2>/dev/null || true; cp /tmp/hq-update.json $RemoteDir/update.json; chmod 644 $RemoteDir/update.json'"
-    $out = & $plink -batch -pw $RemotePass "${RemoteUser}@${RemoteHost}" $cmd 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "部署 update.json 失败: $out" }
+    $remoteCmd = "echo '$RemotePass' | sudo -S -p '' sh -c 'cp $RemoteDir/update.json $RemoteDir/update.json.bak-$stamp 2>/dev/null || true; cp /tmp/hq-update.json $RemoteDir/update.json; chmod 644 $RemoteDir/update.json'"
+    if ($SshKeyFile) {
+        $known = Join-Path $env:TEMP "known_hosts_hq"
+        $sshOpts = @("-i", $SshKeyFile, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=$known", "-o", "BatchMode=yes")
+        & scp @sshOpts $upd "${RemoteUser}@${RemoteHost}:/tmp/hq-update.json" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "上传 update.json 失败 (scp key)" }
+        $out = & ssh @sshOpts "${RemoteUser}@${RemoteHost}" $remoteCmd 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "部署 update.json 失败: $out" }
+    } else {
+        $pscp = "C:\Program Files\PuTTY\pscp.exe"
+        $plink = "C:\Program Files\PuTTY\plink.exe"
+        if (-not (Test-Path $pscp) -or -not (Test-Path $plink)) { throw "未找到 pscp/plink" }
+        & $pscp -batch -pw $RemotePass $upd "${RemoteUser}@${RemoteHost}:/tmp/hq-update.json" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "上传 update.json 失败" }
+        $out = & $plink -batch -pw $RemotePass "${RemoteUser}@${RemoteHost}" "echo $RemotePass | sudo -S -p '' sh -c 'cp $RemoteDir/update.json $RemoteDir/update.json.bak-$stamp 2>/dev/null || true; cp /tmp/hq-update.json $RemoteDir/update.json; chmod 644 $RemoteDir/update.json'" 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "部署 update.json 失败: $out" }
+    }
 
     Write-Host "[4/4] 复核线上签名更新清单..."
     $m = Invoke-RestMethod "$ApiBase/api/hq/update/manifest" -TimeoutSec 20

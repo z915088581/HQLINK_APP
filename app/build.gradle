@@ -13,7 +13,7 @@ android {
         applicationId "com.YUMI.hqlink"
         minSdk 26
         targetSdk 34
-        def hqVersionCode = (project.findProperty("hqVersionCode") ?: "207").toString().toInteger()
+        def hqVersionCode = (project.findProperty("hqVersionCode") ?: "208").toString().toInteger()
         def hqVersionName = (project.findProperty("hqVersionName") ?: "0.0.0." + hqVersionCode).toString()
         versionCode hqVersionCode
         versionName hqVersionName

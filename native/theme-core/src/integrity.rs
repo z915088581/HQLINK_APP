@@ -150,6 +150,12 @@ const MSUBSTRATE: [u8; 9] = [0x00, 0xe5, 0xcf, 0xb9, 0x93, 0x76, 0x40, 0x4a, 0x3
 const MLIBXPOSED: [u8; 9] = [0xf7, 0xd1, 0xb7, 0x8a, 0x7f, 0x43, 0x3a, 0x03, 0xe7];
 const MXPOSEDBRIDGE: [u8; 12] = [0xcb, 0xa0, 0x82, 0x79, 0x42, 0x20, 0x03, 0x0c, 0xf2, 0xdc, 0xb2, 0x97];
 const MLSPOSED: [u8; 7] = [0xa1, 0x99, 0x77, 0x4b, 0x32, 0x3b, 0x1f];
+const MZYGISK: [u8; 6] = [0x3b, 0x27, 0x1c, 0xf1, 0xc6, 0xb9];
+const MLSPOSED2: [u8; 7] = [0x3f, 0x03, 0xfd, 0xc5, 0xb4, 0x81, 0x65];
+const MFRIDASRV: [u8; 12] = [0x01, 0xf6, 0xc8, 0xda, 0xba, 0xd5, 0x66, 0x57, 0x3d, 0x1a, 0xec, 0xd4];
+const MGUMLOOP: [u8; 11] = [0x1e, 0xe3, 0xde, 0xfd, 0x87, 0x79, 0x0a, 0x28, 0x0e, 0x11, 0xeb];
+const MRIRU: [u8; 4] = [0xf9, 0xc1, 0xb7, 0x97];
+const MLSPD: [u8; 14] = [0xb2, 0xde, 0xb6, 0x80, 0x70, 0x01, 0x2a, 0x0c, 0xe7, 0x8d, 0xd3, 0xaf, 0x89, 0x72];
 
 fn decode_marker(masked: &[u8], seed: u8) -> Vec<u8> {
     masked
@@ -289,13 +295,19 @@ pub(crate) fn hooked_runtime() -> bool {
         }
     }
     if let Some(maps) = read_proc(b"/proc/self/maps\0") {
-        let markers: [(&[u8], u8); 6] = [
+        let markers: [(&[u8], u8); 12] = [
             (&MFRIDA, 0x37),
             (&MGADGET_SO, 0x59),
             (&MSUBSTRATE, 0x73),
             (&MLIBXPOSED, 0x9b),
             (&MXPOSEDBRIDGE, 0xb3),
             (&MLSPOSED, 0xcd),
+            (&MZYGISK, 0x41),
+            (&MLSPOSED2, 0x53),
+            (&MFRIDASRV, 0x67),
+            (&MGUMLOOP, 0x79),
+            (&MRIRU, 0x8b),
+            (&MLSPD, 0x9d),
         ];
         for (masked, seed) in markers {
             let marker = decode_marker(masked, seed);
@@ -304,15 +316,41 @@ pub(crate) fn hooked_runtime() -> bool {
             }
         }
     }
+    // Frida server default listen ports 27042 / 27043 (hex 69A2 / 69A3) in /proc/net/tcp.
+    if let Some(tcp) = read_proc(b"/proc/net/tcp\0") {
+        let text = String::from_utf8_lossy(&tcp).to_ascii_uppercase();
+        if text.contains(":69A2 ") || text.contains(":69A3 ") {
+            return true;
+        }
+    }
     false
 }
 
-/// Risk telemetry reported to moibox. Bit 0: root/overlay mount traces, bit 1: hook/debug runtime.
-/// A rooted device is flagged for policy decisions instead of being unconditionally locked out.
-pub(crate) fn root_risk() -> i64 {
+fn emulator_traces() -> bool {
+    if let Some(cpu) = read_proc(b"/proc/cpuinfo\0") {
+        let lower = String::from_utf8_lossy(&cpu).to_ascii_lowercase();
+        if lower.contains("hypervisor") || lower.contains("genuineintel") || lower.contains("authenticamd") {
+            return true;
+        }
+    }
+    for path in ["/system/bin/nemuinit", "/dev/qemu_pipe", "/dev/goldfish_pipe", "/system/lib/libc_malloc_debug_qemu.so"] {
+        if std::fs::metadata(path).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Risk telemetry reported to moibox. Bit 0: root/overlay mount traces, bit 1: hook/debug runtime,
+    /// bit 2 (value 4): emulator/VM environment. A rooted real device is rejected by policy; emulator
+    /// can be separately allowed only for compatibility testing via server env.
+    pub(crate) fn root_risk() -> i64 {
     let mut risk = 0i64;
     if hooked_runtime() {
         risk |= 2;
+    }
+    if emulator_traces() {
+        risk |= 4;
     }
     let markers = ["magisk", "kernelsu", "/ksu", "supersu"];
     if let Some(mounts) = read_proc(b"/proc/mounts\0") {

@@ -91,11 +91,20 @@ def main():
     code, ping = call(base, "/api/hq/ping")
     check("ping reachable", code == 200 and ping.get("ok") is True, f"{code} {ping}")
     check("attest v3 advertised", ping.get("attestV3") is True, str(ping))
-    check("server version >= 1.0.14", str(ping.get("version", "")) >= "1.0.14-web", str(ping.get("version")))
+    check("server version >= 1.0.16", str(ping.get("version", "")) >= "1.0.16-web", str(ping.get("version")))
     check("min allowed version is 162", int(ping.get("minAllowedVersion", 0)) == 162, str(ping.get("minAllowedVersion")))
     check("backup Ed25519 key published", bool(re.fullmatch(r"[0-9a-f]{64}", str(ping.get("ed25519Next", "")))), str(ping.get("ed25519Next")))
-    check("gateway proxy min version is 205", int(ping.get("gatewayProxyMinVersion", 0)) == 205, str(ping.get("gatewayProxyMinVersion")))
+    check("gateway proxy min version is 162", int(ping.get("gatewayProxyMinVersion", 0)) == 162, str(ping.get("gatewayProxyMinVersion")))
     check("attest metrics persisted in ping", isinstance(ping.get("attestMetrics"), dict) and "gwOk" in ping.get("attestMetrics", {}), str(ping.get("attestMetrics")))
+
+    # 1.0.16：遗留无鉴权接口全部下线，反馈写入必须带设备令牌。
+    for legacy_path in ("/api/hq/parkPhotos", "/api/hq/netCode", "/api/hq/hqRequest", "/api/hq/control", "/api/hq/sendCode"):
+        code, obj = call(base, legacy_path, "POST" if legacy_path.endswith("sendCode") else "GET")
+        check("legacy endpoint retired " + legacy_path, code == 410, f"{code} {obj}")
+    code, obj = call(base, "/api/hq/feedback", "POST", {"type": "其他", "content": "redteam-noauth"})
+    check("feedback write requires device token", code == 403 and obj.get("code") == "ATTEST_DENIED", f"{code} {obj}")
+    code, obj = call(base, "/api/hq/admin/feedback/delete", "POST", {"id": "none"})
+    check("feedback admin delete requires admin token", code == 403, f"{code} {obj}")
 
     # 1.0.15 新增：受认证业务网关代理与两条签名清单。
     code, gw = call(base, "/api/hq/gw", "POST", {"method": "GET", "path": "/", "headers": {}})

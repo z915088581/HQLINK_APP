@@ -147,11 +147,14 @@ internal object FeedbackCloud {
     /** POST 不做自动重试，避免网络抖动时重复发帖/回复；连接失败仅切换下一条线路供后续请求使用。 */
     private fun executePost(path: String, json: String): String {
         val base = HqEndpoints.active()
-        val req = Request.Builder()
+        val token = HqCloudAttest.sessionToken()
+        val dev = try { HqDeviceKey.deviceId() } catch (_: Throwable) { "" }
+        val builder = Request.Builder()
             .url(base + path)
             .header("Accept", "application/json")
-            .post(json.toRequestBody(jsonType))
-            .build()
+        if (token.isNotEmpty()) builder.header("X-Hq-Attest", token)
+        if (dev.isNotEmpty()) builder.header("X-Hq-Device", dev)
+        val req = builder.post(json.toRequestBody(jsonType)).build()
         return try {
             val text = executeText(req)
             HqEndpoints.markOk(base)

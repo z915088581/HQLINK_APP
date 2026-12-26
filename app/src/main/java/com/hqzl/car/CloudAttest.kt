@@ -80,8 +80,18 @@ internal object HqCloudAttest {
 
     private fun cachedToken(ctx: Context): String = prefs(ctx).getString(KEY_TOKEN, "").orEmpty()
 
-    /** 供受认证网关代理附加到每个业务请求的短时 attestation 令牌。 */
-    fun currentToken(ctx: Context): String = cachedToken(ctx.applicationContext)
+    @Volatile
+    private var memToken: String = ""
+
+    /** 供受认证网关代理和反馈写入等需要附加到请求头的短时 attestation 令牌。 */
+    fun currentToken(ctx: Context): String {
+        val t = cachedToken(ctx.applicationContext)
+        if (t.isNotEmpty()) memToken = t
+        return t
+    }
+
+    /** 进程内缓存的当前令牌，供不持有 Context 的云端写接口使用。 */
+    fun sessionToken(): String = memToken
 
     private fun deviceId(ctx: Context): String? = try {
         HqDeviceKey.deviceId().takeIf { it.length == 64 }
@@ -94,11 +104,13 @@ internal object HqCloudAttest {
         val token = cachedToken(ctx)
         if (token.isEmpty()) return false
         val dev = deviceId(ctx) ?: return false
-        return try {
+        val ok = try {
             RustAppCore.attestVerifyToken(ctx.applicationContext, token, dev) && RustAppCore.attestUnlocked()
         } catch (_: Throwable) {
             false
         }
+        if (ok) memToken = token else if (memToken == token) memToken = ""
+        return ok
     }
 
     /** 控车等敏感操作前调用：本地令牌、原生解锁态与不透明句柄必须同时有效。 */
@@ -120,6 +132,7 @@ internal object HqCloudAttest {
     }
 
     fun revokeLocal() {
+        memToken = ""
         try {
             RustAppCore.revokeCloudSession()
         } catch (_: Throwable) {
@@ -216,6 +229,7 @@ internal object HqCloudAttest {
                     false
                 }
                 if (!verified) return -1
+                memToken = token
                 prefs(app).edit().putString(KEY_TOKEN, token).putBoolean(KEY_PROXY, gatewayProxy).apply()
                 return if (gatewayProxy || HqP12Vault.loadP12Bytes(app) != null) 1 else -1
             }

@@ -5,6 +5,7 @@ param(
     [string]$RemoteUser = "admin",
     [string]$RemoteHost = "",
     [string]$RemotePass = "",
+    [string]$SshKeyFile = "",
     [string]$RemoteDir = "/opt/hongqilink",
     [string]$ServiceName = "hongqilink",
     [switch]$Deploy,
@@ -96,16 +97,27 @@ Write-Host "[完成] 下一次构建参数: -TokenPubKeyFile `"$curPub`" -TokenN
 
 if ($Deploy) {
     if (-not $RemoteHost -or -not $RemotePass) { throw "-Deploy 需要 -RemoteHost 与 -RemotePass" }
-    $pscp = "C:\Program Files\PuTTY\pscp.exe"
-    $plink = "C:\Program Files\PuTTY\plink.exe"
-    if (-not (Test-Path $pscp) -or -not (Test-Path $plink)) { throw "未找到 pscp/plink" }
-    & $plink -batch -pw $RemotePass "$RemoteUser@$RemoteHost" "echo $RemotePass | sudo -S -p '' sh -c 'cd $RemoteDir && tar czf key-backup-$stamp.tgz attest-ed25519*.key attest-ed25519*.pub'" 2>&1 | Out-Null
-    foreach ($f in @($curKey, $curPub, $nextKey, $nextPub)) {
-        & $pscp -batch -pw $RemotePass $f "${RemoteUser}@${RemoteHost}:/tmp/$(Split-Path -Leaf $f)" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "上传失败: $f" }
-    }
     $remoteCmd = "echo $RemotePass | sudo -S -p '' sh -c 'cp /tmp/attest-ed25519.key /tmp/attest-ed25519.pub /tmp/attest-ed25519-next.key /tmp/attest-ed25519-next.pub $RemoteDir/ && chown root:root $RemoteDir/attest-ed25519*.key $RemoteDir/attest-ed25519*.pub && chmod 600 $RemoteDir/attest-ed25519*.key && chmod 644 $RemoteDir/attest-ed25519*.pub && systemctl restart $ServiceName && systemctl is-active $ServiceName'"
-    $out = & $plink -batch -pw $RemotePass "$RemoteUser@$RemoteHost" $remoteCmd 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "远端部署或重启失败: $out" }
+    if ($SshKeyFile) {
+        $known = Join-Path $env:TEMP "known_hosts_hq"
+        $opts = @("-i", $SshKeyFile, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=$known", "-o", "BatchMode=yes")
+        foreach ($f in @($curKey, $curPub, $nextKey, $nextPub)) {
+            & scp @opts $f "${RemoteUser}@${RemoteHost}:/tmp/$(Split-Path -Leaf $f)" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "上传失败: $f" }
+        }
+        $out = & ssh @opts "${RemoteUser}@${RemoteHost}" $remoteCmd 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "远端部署或重启失败: $out" }
+    } else {
+        $pscp = "C:\Program Files\PuTTY\pscp.exe"
+        $plink = "C:\Program Files\PuTTY\plink.exe"
+        if (-not (Test-Path $pscp) -or -not (Test-Path $plink)) { throw "未找到 pscp/plink" }
+        & $plink -batch -pw $RemotePass "$RemoteUser@$RemoteHost" "echo $RemotePass | sudo -S -p '' sh -c 'cd $RemoteDir && tar czf key-backup-$stamp.tgz attest-ed25519*.key attest-ed25519*.pub'" 2>&1 | Out-Null
+        foreach ($f in @($curKey, $curPub, $nextKey, $nextPub)) {
+            & $pscp -batch -pw $RemotePass $f "${RemoteUser}@${RemoteHost}:/tmp/$(Split-Path -Leaf $f)" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "上传失败: $f" }
+        }
+        $out = & $plink -batch -pw $RemotePass "$RemoteUser@$RemoteHost" $remoteCmd 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "远端部署或重启失败: $out" }
+    }
     Write-Host "[部署完成] $ServiceName 已重启；请用 ping 与历史清单接口复核签名与验签。"
 }
