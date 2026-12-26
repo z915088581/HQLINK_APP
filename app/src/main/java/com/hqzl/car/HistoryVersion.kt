@@ -58,50 +58,54 @@ internal object HqHistoryUpdate {
     /** 拉取并验签云端历史版本清单；验签失败或网络异常时保留内置兜底值。 */
     fun refresh(ctx: Context) {
         if (manifestReady) return
-        try {
-            val req = Request.Builder()
-                .url(FeedbackCloud.API_BASE + "/api/hq/history/manifest")
-                .header("Accept", "application/json")
-                .get().build()
-            FeedbackCloud.http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return
-                val text = resp.body?.string().orEmpty()
-                if (text.isBlank()) return
-                val obj = JSONObject(text)
-                if (!obj.optBoolean("ok", false)) return
-                val payload = obj.optString("payload", "")
-                if (payload.isEmpty()) return
-                var plain: String? = null
-                val sig = obj.optString("sig", "")
-                val sigNext = obj.optString("sigNext", "")
-                if (sig.isNotEmpty()) {
-                    plain = try { RustAppCore.verifySignedPayload(payload, sig, "hq-history-v1") } catch (_: Throwable) { null }
-                }
-                if (plain == null && sigNext.isNotEmpty()) {
-                    plain = try { RustAppCore.verifySignedPayload(payload, sigNext, "hq-history-v1") } catch (_: Throwable) { null }
-                }
-                if (plain.isNullOrBlank()) return
-                val arr = JSONObject(plain).optJSONArray("versions") ?: return
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    if (item.optLong("versionCode", -1L) != VERSION_CODE) continue
-                    val url = item.optString("url", "").trim()
-                    val sha = item.optString("sha256", "").trim().lowercase()
-                    val size = item.optLong("size", 0L)
-                    val validUrl = url.startsWith("https://") && url.length <= 512
-                    val validSha = Regex("^[0-9a-f]{64}$").matches(sha)
-                    if (!validUrl || !validSha || size < 500_000L || size > 80_000_000L) return
-                    APK_URL = url
-                    APK_SHA256 = sha
-                    APK_SIZE = size
-                    val notes = item.optString("notes", "").trim()
-                    if (notes.isNotEmpty()) APK_NOTES = notes
-                    manifestReady = true
-                    return
+        for (base in HqEndpoints.candidates()) {
+                try {
+                    val req = Request.Builder()
+                        .url(base + "/api/hq/history/manifest")
+                        .header("Accept", "application/json")
+                        .get().build()
+                    FeedbackCloud.http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) { HqEndpoints.markDown(base); return@use }
+                        val text = resp.body?.string().orEmpty()
+                        if (text.isBlank()) { HqEndpoints.markDown(base); return@use }
+                        val obj = JSONObject(text)
+                        if (!obj.optBoolean("ok", false)) { HqEndpoints.markDown(base); return@use }
+                        val payload = obj.optString("payload", "")
+                        if (payload.isEmpty()) return@use
+                        var plain: String? = null
+                        val sig = obj.optString("sig", "")
+                        val sigNext = obj.optString("sigNext", "")
+                        if (sig.isNotEmpty()) {
+                            plain = try { RustAppCore.verifySignedPayload(payload, sig, "hq-history-v1") } catch (_: Throwable) { null }
+                        }
+                        if (plain == null && sigNext.isNotEmpty()) {
+                            plain = try { RustAppCore.verifySignedPayload(payload, sigNext, "hq-history-v1") } catch (_: Throwable) { null }
+                        }
+                        if (plain.isNullOrBlank()) return@use
+                        val arr = JSONObject(plain).optJSONArray("versions") ?: return@use
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            if (item.optLong("versionCode", -1L) != VERSION_CODE) continue
+                            val url = item.optString("url", "").trim()
+                            val sha = item.optString("sha256", "").trim().lowercase()
+                            val size = item.optLong("size", 0L)
+                            val validUrl = url.startsWith("https://") && url.length <= 512
+                            val validSha = Regex("^[0-9a-f]{64}$").matches(sha)
+                            if (!validUrl || !validSha || size < 500_000L || size > 80_000_000L) return@use
+                            APK_URL = url
+                            APK_SHA256 = sha
+                            APK_SIZE = size
+                            val notes = item.optString("notes", "").trim()
+                            if (notes.isNotEmpty()) APK_NOTES = notes
+                            manifestReady = true
+                            HqEndpoints.markOk(base)
+                            return
+                        }
+                    }
+                } catch (_: Throwable) {
+                    HqEndpoints.markDown(base)
                 }
             }
-        } catch (_: Throwable) {
-        }
     }
 
     const val ST_IDLE = 0

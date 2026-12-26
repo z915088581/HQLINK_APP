@@ -62,7 +62,6 @@ internal object HqCloudAttest {
     private const val PREFS = "hq_cloud_attest"
     private const val KEY_TOKEN = "token"
     private const val KEY_PROXY = "gateway_proxy"
-    private const val API_BASE = FeedbackCloud.API_BASE
 
     @Volatile
     var lastRefreshFailedByServer: Boolean = false
@@ -127,22 +126,37 @@ internal object HqCloudAttest {
         }
     }
 
-    /** 同步向 moibox 申请挑战并完成认证（v3：Ed25519 令牌 + Key Attestation + 证书密文下发）。 */
+    /** 同步向云端申请挑战并完成认证（v3：Ed25519 令牌 + Key Attestation + 证书密文下发）。 */
     fun refresh(ctx: Context): Boolean {
         val app = ctx.applicationContext
         lastRefreshFailedByServer = false
+        for (base in HqEndpoints.candidates()) {
+            when (refreshOnBase(app, base)) {
+                1 -> {
+                    HqEndpoints.markOk(base)
+                    return true
+                }
+                -1 -> return false
+                else -> HqEndpoints.markDown(base)
+            }
+        }
+        return false
+    }
+
+    /** 返回 1=成功，0=网络/传输失败（可切备用线路），-1=服务端明确拒绝或本地状态失败。 */
+    private fun refreshOnBase(app: Context, base: String): Int {
         return try {
             var forceReset = false
             for (attempt in 0..1) {
                 val challengeReq = Request.Builder()
-                    .url("$API_BASE/api/hq/attest/challenge")
+                    .url("$base/api/hq/attest/challenge")
                     .header("Accept", "application/json")
                     .get()
                     .build()
                 val challengeObj = JSONObject(executeText(challengeReq))
-                if (!challengeObj.optBoolean("ok", false)) return false
+                if (!challengeObj.optBoolean("ok", false)) return 0
                 val challenge = challengeObj.optString("challenge", "").trim()
-                if (challenge.isEmpty()) return false
+                if (challenge.isEmpty()) return 0
 
                 val prepare = try {
                     if (forceReset) {
@@ -155,12 +169,12 @@ internal object HqCloudAttest {
                 } catch (_: Throwable) {
                     false
                 }
-                if (!prepare) return false
-                val dev = deviceId(ctx) ?: return false
-                val pub = try { HqDeviceKey.publicKeyBase64() } catch (_: Throwable) { return false }
-                val deviceSig = try { HqDeviceKey.signChallenge(challenge) } catch (_: Throwable) { return false }
+                if (!prepare) return -1
+                val dev = deviceId(app) ?: return -1
+                val pub = try { HqDeviceKey.publicKeyBase64() } catch (_: Throwable) { return -1 }
+                val deviceSig = try { HqDeviceKey.signChallenge(challenge) } catch (_: Throwable) { return -1 }
                 val installFp = installFingerprint(app, dev)
-                val wrapKey = try { HqP12Vault.publicKeyBase64() } catch (_: Throwable) { return false }
+                val wrapKey = try { HqP12Vault.publicKeyBase64() } catch (_: Throwable) { return -1 }
                 val chainJson = try { HqDeviceKey.attestationChainJson() } catch (_: Throwable) { "[]" }
                 val requestJson = try {
                     RustAppCore.attestSignRequestV3(
@@ -169,10 +183,10 @@ internal object HqCloudAttest {
                 } catch (_: Throwable) {
                     null
                 }
-                if (requestJson.isNullOrBlank()) return false
+                if (requestJson.isNullOrBlank()) return -1
 
                 val attestReq = Request.Builder()
-                    .url("$API_BASE/api/hq/attest")
+                    .url("$base/api/hq/attest")
                     .header("Accept", "application/json")
                     .post(requestJson.toRequestBody(jsonType))
                     .build()
@@ -181,17 +195,17 @@ internal object HqCloudAttest {
                     val code = attestObj.optString("code", "")
                     if (code == "ATTEST_REVOKED") {
                         lastRefreshFailedByServer = true
-                        return false
+                        return -1
                     }
                     if (code == "ATTEST_KEY_ATTESTATION" && attempt == 0) {
                         // 当前挑战已被服务端消费；下一轮取新挑战后再重建带新挑战的硬件密钥
                         forceReset = true
                         continue
                     }
-                    return false
+                    return -1
                 }
                 val token = attestObj.optString("token", "").trim()
-                if (token.isEmpty()) return false
+                if (token.isEmpty()) return 0
                 val wrappedP12 = attestObj.optString("wrappedP12", "").trim()
                 if (wrappedP12.isNotEmpty()) HqP12Vault.storeWrapped(app, wrappedP12)
                 val gatewayProxy = attestObj.optBoolean("gatewayProxy", false)
@@ -201,13 +215,13 @@ internal object HqCloudAttest {
                 } catch (_: Throwable) {
                     false
                 }
-                if (!verified) return false
+                if (!verified) return -1
                 prefs(app).edit().putString(KEY_TOKEN, token).putBoolean(KEY_PROXY, gatewayProxy).apply()
-                return gatewayProxy || HqP12Vault.loadP12Bytes(app) != null
+                return if (gatewayProxy || HqP12Vault.loadP12Bytes(app) != null) 1 else -1
             }
-            false
+            -1
         } catch (_: Throwable) {
-            false
+            0
         }
     }
 
@@ -250,7 +264,7 @@ internal fun HqRootGate() {
             try { HqThemeState.init(ctx) } catch (_: Exception) {}
             phase = CloudGatePhase.READY
         } else {
-            message = "无法连接 moibox 安全校验服务，或当前安装包未通过认证。请联网后重试；离线仅支持令牌有效期内使用。"
+            message = "无法连接云端安全校验服务（主线路与备用线路均不可用），或当前安装包未通过认证。请联网后重试；离线仅支持令牌有效期内使用。"
             phase = CloudGatePhase.FAILED
         }
     }

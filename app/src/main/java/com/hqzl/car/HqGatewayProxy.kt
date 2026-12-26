@@ -63,8 +63,9 @@ object HqGatewayProxy {
         if (bodyBytes != null && bodyBytes.isNotEmpty()) {
             env.put("bodyBase64", Base64.encodeToString(bodyBytes, Base64.NO_WRAP))
         }
+        val base = HqEndpoints.active()
         val proxyReq = Request.Builder()
-            .url(FeedbackCloud.API_BASE + "/api/hq/gw")
+            .url(base + "/api/hq/gw")
             .header("Accept", "application/json")
             .header("X-Hq-Attest", token)
             .header("X-Hq-Device", dev)
@@ -78,12 +79,17 @@ object HqGatewayProxy {
                 }
                 val obj = JSONObject(text)
                 if (!obj.optBoolean("ok", false)) return errorResponse(req, 502, text)
+                HqEndpoints.markOk(base)
                 val code = obj.optInt("status", 200).let { if (it in 100..599) it else 200 }
                 val out = obj.optString("body", "")
                 val ct = obj.optString("contentType", "application/json")
                 Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("gateway-proxy")
                     .body(out.toResponseBody(ct.toMediaTypeOrNull())).build()
             }
+        } catch (_: java.io.IOException) {
+            // 控车等请求不自动重放（避免重复执行），仅标记线路故障，下一次请求走另一条线路。
+            HqEndpoints.markDown(base)
+            errorResponse(req, 502, "{\"ok\":false,\"msg\":\"网关代理暂不可用，请检查网络后重试\"}")
         } catch (_: Throwable) {
             errorResponse(req, 502, "{\"ok\":false,\"msg\":\"网关代理暂不可用，请检查网络后重试\"}")
         }

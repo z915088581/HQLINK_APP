@@ -42,7 +42,8 @@ internal class FbServerException(message: String) : Exception(message)
  *   POST /api/hq/feedback/reply      {id, content, author, clientId}
  */
 internal object FeedbackCloud {
-    const val API_BASE = "https://moibox.fnos.net/hqapi"
+    /** 当前生效线路（主线路 moibox.fnos.net / 备用线路 hqlink.yokois.top）。 */
+    val API_BASE: String get() = HqEndpoints.active()
     private const val CLIENT_PREFS = "hq_feedback"
     private const val CLIENT_KEY = "hq_fb_client"
 
@@ -74,20 +75,33 @@ internal object FeedbackCloud {
     }
 
     fun list(): Result<List<FbItem>> = runCatching {
-        val url = "$API_BASE/api/hq/feedback?type=${URLEncoder.encode("", "UTF-8")}&q=${URLEncoder.encode("", "UTF-8")}"
-        val req = Request.Builder().url(url).header("Accept", "application/json").get().build()
-        val text = executeText(req)
-        val obj = JSONObject(text)
-        if (!obj.optBoolean("ok", false)) {
-            throw FbServerException(obj.optString("msg", "").ifBlank { "反馈广场暂时无法连接，请稍后重试" })
-        }
-        val arr = obj.optJSONArray("items") ?: JSONArray()
-        buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                add(parseItem(o))
+        var lastError: Throwable? = null
+        for (base in HqEndpoints.candidates()) {
+            try {
+                val url = "$base/api/hq/feedback?type=${URLEncoder.encode("", "UTF-8")}&q=${URLEncoder.encode("", "UTF-8")}"
+                val req = Request.Builder().url(url).header("Accept", "application/json").get().build()
+                val text = executeText(req)
+                val obj = JSONObject(text)
+                if (!obj.optBoolean("ok", false)) {
+                    throw FbServerException(obj.optString("msg", "").ifBlank { "反馈广场暂时无法连接，请稍后重试" })
+                }
+                val arr = obj.optJSONArray("items") ?: JSONArray()
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(parseItem(o))
+                    }
+                }.sortedByDescending { it.ts }
+                HqEndpoints.markOk(base)
+                return@runCatching list
+            } catch (e: FbServerException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                HqEndpoints.markDown(base)
             }
-        }.sortedByDescending { it.ts }
+        }
+        throw lastError ?: FbServerException("反馈广场暂时无法连接，请稍后重试")
     }
 
     fun create(
@@ -106,12 +120,7 @@ internal object FeedbackCloud {
             if (version.isNotBlank()) put("version", version.trim())
             if (images.isNotEmpty()) put("images", JSONArray(images))
         }
-        val req = Request.Builder()
-            .url("$API_BASE/api/hq/feedback")
-            .header("Accept", "application/json")
-            .post(body.toString().toRequestBody(jsonType))
-            .build()
-        val obj = JSONObject(executeText(req))
+        val obj = JSONObject(executePost("/api/hq/feedback", body.toString()))
         if (!obj.optBoolean("ok", false)) {
             throw FbServerException(obj.optString("msg", "").ifBlank { "发布失败" })
         }
@@ -129,14 +138,29 @@ internal object FeedbackCloud {
             put("author", author.ifBlank { "匿名车友" })
             put("clientId", clientId)
         }
-        val req = Request.Builder()
-            .url("$API_BASE/api/hq/feedback/reply")
-            .header("Accept", "application/json")
-            .post(body.toString().toRequestBody(jsonType))
-            .build()
-        val obj = JSONObject(executeText(req))
+        val obj = JSONObject(executePost("/api/hq/feedback/reply", body.toString()))
         if (!obj.optBoolean("ok", false)) {
             throw FbServerException(obj.optString("msg", "").ifBlank { "回复失败" })
+        }
+    }
+
+    /** POST 不做自动重试，避免网络抖动时重复发帖/回复；连接失败仅切换下一条线路供后续请求使用。 */
+    private fun executePost(path: String, json: String): String {
+        val base = HqEndpoints.active()
+        val req = Request.Builder()
+            .url(base + path)
+            .header("Accept", "application/json")
+            .post(json.toRequestBody(jsonType))
+            .build()
+        return try {
+            val text = executeText(req)
+            HqEndpoints.markOk(base)
+            text
+        } catch (e: FbServerException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            HqEndpoints.markDown(base)
+            throw e
         }
     }
 

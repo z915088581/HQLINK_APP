@@ -99,7 +99,6 @@ private val FbInputBg = Color(0xC7FFFFFF)
 private val FbSheetScrim = Color(0x4D0F192D)
 private val FbSheetBg = Color(0xF2F8FBFF)
 private val FbToastBg = Color(0xD6121A28)
-private const val FB_API = FeedbackCloud.API_BASE
 private const val FB_MAX_IMGS = 3
 private const val FB_MAX_CONTENT = 500
 private const val FB_MAX_REPLY = 300

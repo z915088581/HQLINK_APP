@@ -15,6 +15,14 @@ internal object HqPinnedHttp {
         "sha256/fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
         "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
     )
+    // 备用线路 hqlink.yokois.top（Cloudflare 橙云隧道）证书链：Let's Encrypt YE2 + ISRG Root YE/X2/X1。
+    // 固定中间证书与根证书，避免固定短期叶子证书；仍可拦截用户 CA/代理劫持。
+    private val YOKOIS_PINS = arrayOf(
+        "sha256/s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=",
+        "sha256/sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=",
+        "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=",
+        "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
+    )
     // Stable roots only for legacy surge endpoint.
     private val SURGE_PINS = arrayOf(
         "sha256/fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
@@ -30,6 +38,7 @@ internal object HqPinnedHttp {
         builder.certificatePinner(
             CertificatePinner.Builder()
                 .add("moibox.fnos.net", *MOIBOX_PINS)
+                .add("hqlink.yokois.top", *YOKOIS_PINS)
                 .build()
         )
 
@@ -44,6 +53,7 @@ internal object HqPinnedHttp {
         builder.certificatePinner(
             CertificatePinner.Builder()
                 .add("moibox.fnos.net", *MOIBOX_PINS)
+                .add("hqlink.yokois.top", *YOKOIS_PINS)
                 .add("aka.doubaocdn.com", *CDN_PINS)
                 .build()
         )

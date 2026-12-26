@@ -49,6 +49,7 @@ public class Updater {
 
     /** 更新清单（Ed25519 签名信封，payload 为十六进制 UTF-8 JSON）。 */
     public static final String MANIFEST_URL = "https://moibox.fnos.net/hqapi/api/hq/update/manifest";
+    public static final String MANIFEST_URL_BACKUP = "https://hqlink.yokois.top/api/hq/update/manifest";
 
     private static final ReentrantLock STAGING = new ReentrantLock();
     private static final long MAX_APK_BYTES = 128L << 20;
@@ -82,6 +83,11 @@ public class Updater {
             .add("moibox.fnos.net",
                     "sha256/nWN7PSep5XDQdge5zK24CnCRXHr3KvzhKEGxsdqCX9E=",
                     "sha256/fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=",
+                    "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=")
+            .add("hqlink.yokois.top",
+                    "sha256/s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=",
+                    "sha256/sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=",
+                    "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=",
                     "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=")
             .add("aka.doubaocdn.com",
                     "sha256/SDG5orEv8iX6MNenIAxa8nQFNpROB/6+llsZdXHZNqs=",
@@ -123,7 +129,19 @@ public class Updater {
     public static JSONObject checkSync(Context c) {
         JSONObject o = new JSONObject();
         try {
-            String envelopeText = httpGet(MANIFEST_URL);
+            String envelopeText = null;
+            Exception lastError = null;
+            for (String manifestUrl : new String[]{MANIFEST_URL, MANIFEST_URL_BACKUP}) {
+                try {
+                    envelopeText = httpGet(manifestUrl);
+                    if (envelopeText != null && !envelopeText.trim().isEmpty()) break;
+                } catch (Exception e) {
+                    lastError = e;
+                }
+            }
+            if (envelopeText == null || envelopeText.trim().isEmpty()) {
+                throw lastError != null ? lastError : new IOException("更新清单不可用");
+            }
             int start = envelopeText.indexOf('{');
             if (start > 0) envelopeText = envelopeText.substring(start);
             JSONObject envelope = new JSONObject(envelopeText.trim());
