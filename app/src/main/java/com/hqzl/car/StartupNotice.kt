@@ -53,11 +53,11 @@ internal object HqStartupNotice {
     private const val KEY_SEEN = "seen_version"
 
     private val releaseNotes = listOf(
-        "全量 JNI 改为 RegisterNatives，隐藏 36 个原生导出符号",
-        "旧版 0.0.0.162 接入云端认证与防篡改，历史版本页同步上线",
-        "服务端收紧令牌有效期，新增风险环境拦截与认证统计",
-        "Ed25519 双公钥轮换，安装包增加官方签名证书校验",
-        "历史版本支持加固 162 下载、SHA-256 校验与覆盖降级安装",
+        "全部官方网关与云端资料请求改走受认证代理，每个业务请求校验短时令牌",
+        "客户端不再持有官方 P12 证书，降低证书被提取滥用的风险",
+        "历史版本改为云端签名清单下发，安装包地址与 SHA-256 动态校验",
+        "周期体检增加实时签名身份与反调试复核，令牌过期自动拦截",
+        "认证统计持久化并新增异常告警，反馈广场 IP 仅脱敏展示",
     )
 
     private data class VersionInfo(val code: Long, val name: String) {

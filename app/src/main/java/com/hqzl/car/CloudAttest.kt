@@ -61,6 +61,7 @@ import kotlin.random.Random
 internal object HqCloudAttest {
     private const val PREFS = "hq_cloud_attest"
     private const val KEY_TOKEN = "token"
+    private const val KEY_PROXY = "gateway_proxy"
     private const val API_BASE = FeedbackCloud.API_BASE
 
     @Volatile
@@ -79,6 +80,9 @@ internal object HqCloudAttest {
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private fun cachedToken(ctx: Context): String = prefs(ctx).getString(KEY_TOKEN, "").orEmpty()
+
+    /** 供受认证网关代理附加到每个业务请求的短时 attestation 令牌。 */
+    fun currentToken(ctx: Context): String = cachedToken(ctx.applicationContext)
 
     private fun deviceId(ctx: Context): String? = try {
         HqDeviceKey.deviceId().takeIf { it.length == 64 }
@@ -190,6 +194,7 @@ internal object HqCloudAttest {
                 if (token.isEmpty()) return false
                 val wrappedP12 = attestObj.optString("wrappedP12", "").trim()
                 if (wrappedP12.isNotEmpty()) HqP12Vault.storeWrapped(app, wrappedP12)
+                val gatewayProxy = attestObj.optBoolean("gatewayProxy", false)
 
                 val verified = try {
                     RustAppCore.attestVerifyToken(app, token, dev) && RustAppCore.attestUnlocked()
@@ -197,8 +202,8 @@ internal object HqCloudAttest {
                     false
                 }
                 if (!verified) return false
-                prefs(app).edit().putString(KEY_TOKEN, token).apply()
-                return HqP12Vault.loadP12Bytes(app) != null
+                prefs(app).edit().putString(KEY_TOKEN, token).putBoolean(KEY_PROXY, gatewayProxy).apply()
+                return gatewayProxy || HqP12Vault.loadP12Bytes(app) != null
             }
             false
         } catch (_: Throwable) {
@@ -263,7 +268,7 @@ internal fun HqRootGate() {
             delay(45_000L + Random.nextLong(0L, 30_000L))
             val status = withContext(Dispatchers.IO) {
                 val localAlive = try {
-                    RustAppCore.attestUnlocked() && HqSecureSession.valid()
+                    RustAppCore.attestUnlocked() && HqCloudAttest.verifyCached(ctx) && HqSecureSession.valid()
                 } catch (_: Throwable) {
                     false
                 }

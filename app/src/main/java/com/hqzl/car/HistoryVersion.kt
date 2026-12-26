@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -41,11 +47,62 @@ import java.io.File
 internal object HqHistoryUpdate {
     const val VERSION_CODE = 162L
     const val VERSION_NAME = "0.0.0.162"
-    // Hardened 162 compatibility build; URL/size/hash are filled from the signed release.
-    const val APK_URL = "https://aka.doubaocdn.com/s/1ZRT5YRmUt"
-    const val APK_SIZE = 6_102_488L
-    const val APK_SHA256 = "c9673a7163cffdcc03d588678ac6412ab778f7943b591396534b87bd46a8d972"
+    // 优先使用云端签名历史清单；以下仅为断网/服务不可用时的内置兜底。
+    @Volatile var APK_URL = "https://aka.doubaocdn.com/s/1ZRT5YRmUt"
+    @Volatile var APK_SIZE = 6_102_488L
+    @Volatile var APK_SHA256 = "c9673a7163cffdcc03d588678ac6412ab778f7943b591396534b87bd46a8d972"
+    @Volatile var APK_NOTES = "0.0.0.162 加固兼容版：已接入云端认证、官方签名与原生完整性保护，支持覆盖降级安装；本地数据与新版互通。"
+    @Volatile var manifestReady = false
     val APK_SIZE_LABEL: String get() = String.format(java.util.Locale.US, "%.1f MB", APK_SIZE / 1048576.0)
+
+    /** 拉取并验签云端历史版本清单；验签失败或网络异常时保留内置兜底值。 */
+    fun refresh(ctx: Context) {
+        if (manifestReady) return
+        try {
+            val req = Request.Builder()
+                .url(FeedbackCloud.API_BASE + "/api/hq/history/manifest")
+                .header("Accept", "application/json")
+                .get().build()
+            FeedbackCloud.http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val text = resp.body?.string().orEmpty()
+                if (text.isBlank()) return
+                val obj = JSONObject(text)
+                if (!obj.optBoolean("ok", false)) return
+                val payload = obj.optString("payload", "")
+                if (payload.isEmpty()) return
+                var plain: String? = null
+                val sig = obj.optString("sig", "")
+                val sigNext = obj.optString("sigNext", "")
+                if (sig.isNotEmpty()) {
+                    plain = try { RustAppCore.verifySignedPayload(payload, sig, "hq-history-v1") } catch (_: Throwable) { null }
+                }
+                if (plain == null && sigNext.isNotEmpty()) {
+                    plain = try { RustAppCore.verifySignedPayload(payload, sigNext, "hq-history-v1") } catch (_: Throwable) { null }
+                }
+                if (plain.isNullOrBlank()) return
+                val arr = JSONObject(plain).optJSONArray("versions") ?: return
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    if (item.optLong("versionCode", -1L) != VERSION_CODE) continue
+                    val url = item.optString("url", "").trim()
+                    val sha = item.optString("sha256", "").trim().lowercase()
+                    val size = item.optLong("size", 0L)
+                    val validUrl = url.startsWith("https://") && url.length <= 512
+                    val validSha = Regex("^[0-9a-f]{64}$").matches(sha)
+                    if (!validUrl || !validSha || size < 500_000L || size > 80_000_000L) return
+                    APK_URL = url
+                    APK_SHA256 = sha
+                    APK_SIZE = size
+                    val notes = item.optString("notes", "").trim()
+                    if (notes.isNotEmpty()) APK_NOTES = notes
+                    manifestReady = true
+                    return
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     const val ST_IDLE = 0
     const val ST_DOWNLOADING = 1
@@ -250,6 +307,14 @@ fun HistoryVersionBody() {
     val ctx = LocalContext.current
     val stage = HqHistoryUpdate.stage
     val transfer = HqHistoryUpdate.transfer
+    var notes by remember { mutableStateOf(HqHistoryUpdate.APK_NOTES) }
+    var manifestTicket by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { HqHistoryUpdate.refresh(ctx) }
+        notes = HqHistoryUpdate.APK_NOTES
+        manifestTicket++
+    }
+    val sizeLabel = remember(manifestTicket) { HqHistoryUpdate.APK_SIZE_LABEL }
     Spacer(Modifier.height(12.dp))
     CardPanel(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
         Column(Modifier.padding(18.dp)) {
@@ -267,9 +332,9 @@ fun HistoryVersionBody() {
                 Text("历史版本", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 5.dp))
             }
             Spacer(Modifier.height(6.dp))
-            Text("0.0.0.162 加固兼容版：已接入云端认证、官方签名与原生完整性保护，支持覆盖降级安装；本地数据与新版互通。", color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(notes, color = Ink2, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(8.dp))
-            Text("安装包 ${HqHistoryUpdate.APK_SIZE_LABEL} · 校验 SHA-256、官方签名与包名后安装", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text("安装包 ${sizeLabel} · 校验 SHA-256、官方签名与包名后安装", color = Ink3, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
     Spacer(Modifier.height(12.dp))

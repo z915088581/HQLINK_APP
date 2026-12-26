@@ -94,6 +94,44 @@ def main():
     check("server version >= 1.0.14", str(ping.get("version", "")) >= "1.0.14-web", str(ping.get("version")))
     check("min allowed version is 162", int(ping.get("minAllowedVersion", 0)) == 162, str(ping.get("minAllowedVersion")))
     check("backup Ed25519 key published", bool(re.fullmatch(r"[0-9a-f]{64}", str(ping.get("ed25519Next", "")))), str(ping.get("ed25519Next")))
+    check("gateway proxy min version is 205", int(ping.get("gatewayProxyMinVersion", 0)) == 205, str(ping.get("gatewayProxyMinVersion")))
+    check("attest metrics persisted in ping", isinstance(ping.get("attestMetrics"), dict) and "gwOk" in ping.get("attestMetrics", {}), str(ping.get("attestMetrics")))
+
+    # 1.0.15 新增：受认证业务网关代理与两条签名清单。
+    code, gw = call(base, "/api/hq/gw", "POST", {"method": "GET", "path": "/", "headers": {}})
+    check("gw proxy rejects missing token", code == 403 and gw.get("ok") is False, f"{code} {gw}")
+    # 伪造令牌也必须被拒绝。
+    req = urllib.request.Request(
+        base.rstrip("/") + "/api/hq/gw",
+        data=json.dumps({"method": "GET", "path": "/", "headers": {}}).encode("utf-8"),
+        method="POST",
+        headers={"Accept": "application/json", "Content-Type": "application/json", "X-Hq-Attest": "hqt2." + "ab" * 16 + "." + "cd" * 64},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            code, obj = r.status, {}
+    except urllib.error.HTTPError as e:
+        code, obj = e.code, {}
+    check("gw proxy rejects forged token", code == 403, f"{code} {obj}")
+
+    code, hist = call(base, "/api/hq/history/manifest")
+    ok_hist = (code == 200 and hist.get("ok") is True
+               and bool(re.fullmatch(r"[0-9a-f]{64,}", str(hist.get("payload", ""))))
+               and bool(re.fullmatch(r"[0-9a-f]{128}", str(hist.get("sig", ""))))
+               and bool(re.fullmatch(r"[0-9a-f]{128}", str(hist.get("sigNext", "")))))
+    check("history manifest signed by current & next keys", ok_hist, f"{code} {str(hist)[:120]}")
+
+    code, upd = call(base, "/api/hq/update/manifest")
+    ok_upd = (code == 200 and upd.get("ok") is True
+              and bool(re.fullmatch(r"[0-9a-f]{64,}", str(upd.get("payload", ""))))
+              and bool(re.fullmatch(r"[0-9a-f]{128}", str(upd.get("sig", "")))))
+    check("update manifest signed", ok_upd, f"{code} {str(upd)[:120]}")
+
+    code, fb = call(base, "/api/hq/feedback")
+    fb_items = fb.get("items", []) if isinstance(fb, dict) else []
+    bad_ip = [it.get("ip") for it in fb_items
+              if it.get("ip") and not (str(it.get("ip")).endswith(".*.*") or str(it.get("ip")).endswith(":*"))]
+    check("feedback list returns masked IP only", code == 200 and len(bad_ip) == 0, f"bad={bad_ip[:3]}")
 
     code, ch = challenge(base)
     c = ch.get("challenge", "")

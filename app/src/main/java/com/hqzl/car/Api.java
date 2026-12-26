@@ -250,40 +250,13 @@ public class Api {
     private static synchronized OkHttpClient client(Context c) {
         if (client != null) return client;
         try {
-            KeyStore ks = KeyStore.getInstance("PKCS12");
-            // v3: the official gateway PKCS#12 bundle is delivered by moibox encrypted to this
-            // install's AndroidKeyStore RSA key, never shipped as a plaintext APK asset.
-            byte[] p12 = HqP12Vault.INSTANCE.loadP12Bytes(c);
-            if (p12 == null || p12.length == 0) throw new IllegalStateException("安全证书未就绪");
-            ks.load(new ByteArrayInputStream(p12), P12_PASS.toCharArray());
-
-            KeyManagerFactory kmf = KeyManagerFactory.getInstance("X509");
-            kmf.init(ks, P12_PASS.toCharArray());
-
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init((KeyStore) null);
-
-            X509TrustManager baseTm = null;
-            for (TrustManager t : tmf.getTrustManagers()) {
-                if (t instanceof X509TrustManager) {
-                    baseTm = (X509TrustManager) t;
-                    break;
-                }
-            }
-            X509TrustManager tm = baseTm != null ? pinnedTrustManager(baseTm, c) : null;
-
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(kmf.getKeyManagers(), tm != null ? new TrustManager[]{tm} : tmf.getTrustManagers(), null);
-
-            final String gatewayHost = "fawtsp-appgw.faw.cn";
-            final String hqAppHost = "hqapp.faw.cn";
-            client = new OkHttpClient.Builder()
-                    .sslSocketFactory(ctx.getSocketFactory(), tm)
-                    // Gateway certificate CN is tsp-appgw.faw.cn (private CA); only allow the two fixed official hosts.
-                    .hostnameVerifier((h, s) -> gatewayHost.equalsIgnoreCase(h) || hqAppHost.equalsIgnoreCase(h))
+            // 0.0.0.205+: 所有官方网关/hqapp 请求经 moibox 受认证代理转发，
+            // 客户端不持有官方 P12 证书；每个业务请求必须携带有效 attestation 令牌。
+            OkHttpClient.Builder builder = new OkHttpClient.Builder()
                     .connectTimeout(12, TimeUnit.SECONDS)
-                    .readTimeout(15, TimeUnit.SECONDS)
-                    .build();
+                    .readTimeout(25, TimeUnit.SECONDS)
+                    .writeTimeout(25, TimeUnit.SECONDS);
+            client = HqGatewayProxy.install(builder, c).build();
         } catch (Exception e) {
             throw new RuntimeException("安全校验失败");
         }
