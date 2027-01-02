@@ -4,6 +4,7 @@
   "url": "https://aka.doubaocdn.com/s/UrchZVCLEd",
   "size": 7530905,
   "latestPage": "https://hqlink-upd.surge.sh/",
-  "notes": "最新版 0.0.0.292",
-  "publishedAt": "2027-01-02"
+  "notes": "修复 0.0.0.291 胎压弹窗未生效的问题：爱车页左上角胎压入口现已真正改为居中通透玻璃弹窗，不再跳转旧整页；同步补齐旧状态恢复兼容。",
+  "publishedAt": "2027-01-02 03:20",
+  "sha256": "92503ab67b7c4193fd58b4fb1c9146d8d884a220686918c0c7f783e615dd4cdd"
 }
